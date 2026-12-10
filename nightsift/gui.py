@@ -119,10 +119,13 @@ def why_text(f):
 
 
 class FrameModel(QAbstractTableModel):
-    COLS = ['Folder', 'Filter', 'Time', 'Status', 'Why', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc',
-            'SNR', 'Weight', 'Sky ×', 'File']
-    NUMERIC = {'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'SNR', 'Weight', 'Sky ×'}
-    TIPS = {'Stars %': 'Star count vs the median frame of the same night + filter',
+    COLS = ['Folder', 'Filter', 'Time', 'Status', 'Severity', 'Why', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″',
+            'Ecc', 'SNR', 'Weight', 'Sky ×', 'File']
+    NUMERIC = {'Severity', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'SNR', 'Weight', 'Sky ×'}
+    TIPS = {'Severity': 'How bad the worst check is: 0% = just past the suspect limit, 100% = at the reject '
+                        'limit, more = past it. Blank = inside the OK zone. Sort by it to rank the suspects '
+                        '(follows the strictness slider)',
+'Stars %': 'Star count vs the median frame of the same night + filter',
             'HFR': 'Half-flux radius in pixels (NINA definition)',
             'HFR %': 'HFR vs the median frame of the same night + filter (>100% = bigger stars)',
             'FWHM″': 'Star FWHM in arcseconds (absolute: compare nights with this)',
@@ -175,6 +178,13 @@ class FrameModel(QAbstractTableModel):
                 return {'reject': 0, 'suspect': 1, 'ok': 2}.get(f['tier'], 3) if sort else self.status(f)
             if c == 'Why':
                 return why_text(f)
+            if c == 'Severity':
+                v = f.get('severity', np.nan)
+                if sort:
+                    return 1e9 if v == np.inf else float(v) if np.isfinite(v) else -1e9
+                if v == np.inf:
+                    return 'no stars'
+                return f'{v:.0%}' if np.isfinite(v) and v >= 0 else ''
             if c == 'File':
                 return f['name']
             v = {'Stars': m.get('nstars', 0), 'Stars %': f['r_stars'], 'HFR': m.get('hfr', np.nan),

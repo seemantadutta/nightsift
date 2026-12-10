@@ -36,7 +36,9 @@ On Windows, use `pythonw.exe -m nightsift.app` for a shortcut without a console 
 
 Tick **Watch for new frames** to have NightSift check the project regularly (every 30 s by default; adjustable next to the checkbox) and measure new subs as they arrive (from NINA, or synced from a remote observatory with Syncthing or similar). The setting is remembered per project.
 
-The status bar shows the total integration time kept (ok + suspect frames); hover over it for a per-filter table of ok / suspect / reject / kept time. The command line prints the same table after `scan` and after a blink session.
+The status bar shows the total integration time kept (ok + suspect frames); hover over it for a per-filter table of ok / suspect / reject / kept time, or right-click it for a window with each filter's kept frames, kept time and share of the total (with a Copy button). The command line prints the same table after `scan` and after a blink session.
+
+The frame tabs (All, Flagged, Suspect, OK, Kept, Rejected, My choices) show how many frames each holds; **OK** is the frames with no problem found, **Kept** is OK plus the suspects you did not reject. The **Severity** column puts every check on one scale (0 % = just past the suspect limit, 100 % = at the reject limit), so sorting the Suspect tab by it brings the worst suspects to the top.
 
 **Command line:**
 

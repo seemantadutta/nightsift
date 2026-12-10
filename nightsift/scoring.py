@@ -104,6 +104,34 @@ def classify(m, med, limits):
     return 'ok', []
 
 
+def severity(m, med, limits):
+    """How bad a frame is on one common scale: 0 = exactly at the suspect limit, 1 = exactly at the
+    reject limit (negative: inside the OK zone). Each check is placed between its own two limits (in
+    log space for the ratios) and the worst check counts, so a weight suspect and an FWHM suspect can
+    be ranked against each other. inf for a frame without stars, nan if nothing could be measured."""
+    if not m.get('nstars') or not np.isfinite(m.get('hfr', np.nan)):
+        return float('inf')
+    rej, sus = limits
+    vals = []
+
+    def ratio(v, r, s):     # v at s -> 0, v at r -> 1
+        if np.isfinite(v) and v > 0:
+            vals.append((np.log(v) - np.log(s)) / (np.log(r) - np.log(s)))
+
+    if np.isfinite(m.get('snr', np.nan)) and med.get('snr'):
+        ratio((m['snr'] / med['snr']) ** 2, rej['weight'], sus['weight'])
+    if np.isfinite(m.get('fwhm', np.nan)) and med.get('fwhm'):
+        ratio(m['fwhm'] / med['fwhm'], rej['fwhm'], sus['fwhm'])
+    if med.get('hfr'):
+        ratio(m['hfr'] / med['hfr'], rej['hfr'], sus['hfr'])
+    ecc, med_ecc = m.get('ecc', np.nan), med.get('ecc', np.nan)
+    if np.isfinite(ecc):
+        lo, hi = ((max(sus['ecc'], med_ecc + ECC_MARGIN[1]), max(rej['ecc'], med_ecc + ECC_MARGIN[0]))
+                  if np.isfinite(med_ecc) else (sus['ecc'], rej['ecc']))
+        vals.append((ecc - lo) / (hi - lo))
+    return float(max(vals)) if vals else float('nan')
+
+
 def evaluate(ms, strictness=1.0):
     """Return ({name: (tier, [reasons])}, {group: median stats})."""
     limits = _limits(strictness)
