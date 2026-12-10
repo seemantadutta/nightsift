@@ -1,0 +1,212 @@
+"""'Frame flow' dialog: a Sankey diagram of how every frame flows from the project, through its
+filter and NightSift's verdict (or yours), to where it ends up: the project folder WBPP will
+stack, or the reject folder. Pure drawing from in-memory frames: no disk I/O."""
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
+                               QVBoxLayout, QWidget)
+
+from .engine import fmt_duration
+from .timeline import filter_color
+
+OUTCOME_COLORS = {'ok': QColor(90, 170, 110), 'suspect': QColor(240, 190, 30), 'kept_you': QColor(90, 150, 230),
+                  'reject': QColor(220, 70, 60), 'reject_you': QColor(200, 90, 160)}
+DEST_COLORS = {'wbpp': QColor(90, 170, 110), 'out': QColor(150, 60, 55), 'move': QColor(230, 120, 40),
+               'restore': QColor(90, 150, 230)}
+
+
+def _reason_bucket(reasons):
+    """The first (decisive) reason of an automatic reject, in a few plain-language groups."""
+    r = (reasons or ['?'])[0]
+    if r.startswith('trail'):
+        return 'trailed stars (guiding)'
+    if r.startswith('weight'):
+        return 'low signal (clouds, sky, haze)'
+    if r.startswith(('FWHM', 'HFR')):
+        return 'bloated / defocused stars'
+    if r.startswith('ecc'):
+        return 'elongated stars'
+    if r.startswith('no stars'):
+        return 'no stars'
+    return r
+
+
+def flows(store, frames):
+    """[(column, node, color) ...] nodes and {(src, dst): [frames]} links for the four columns:
+    filter -> verdict -> destination."""
+    links = {}
+    nodes = {}
+
+    def link(a, b, f):
+        links.setdefault((a, b), []).append(f)
+
+    for f in frames:
+        flt = f['metrics'].get('filter') or '?'
+        d = store.decisions.get(f['name'])
+        rej = store.is_rejected(f)
+        if d == 'reject':
+            verdict = ('rejected by you', 'reject_you')
+        elif rej:
+            verdict = ('rejected: ' + _reason_bucket(f['reasons']), 'reject')
+        elif f['tier'] == 'reject':
+            verdict = ('kept by you (was reject)', 'kept_you')
+        elif f['tier'] == 'suspect':
+            verdict = ('suspect, kept', 'suspect')
+        else:
+            verdict = ('ok', 'ok')
+        moved = store.in_reject_dir(f['path'])
+        if rej:
+            dest = ('reject folder', 'out') if moved else ('rejected, still in project (Move rejects…)', 'move')
+        else:
+            dest = ('kept, in reject folder (Restore…)', 'restore') if moved else ('WBPP: project folder', 'wbpp')
+        nodes[(0, flt)] = filter_color(flt)
+        nodes[(1, verdict[0])] = OUTCOME_COLORS[verdict[1]]
+        nodes[(2, dest[0])] = DEST_COLORS[dest[1]]
+        link((0, flt), (1, verdict[0]), f)
+        link((1, verdict[0]), (2, dest[0]), f)
+    return nodes, links
+
+
+class SankeyView(QWidget):
+    HEADERS = ['Filter', 'Verdict', 'Ends up in']
+
+    def __init__(self, store, frames):
+        super().__init__()
+        self.nodes, self.links = flows(store, frames)
+        self.by_time = True
+        self.setMinimumSize(900, 520)
+        self.setMouseTracking(True)
+        self._hits = []    # (QPainterPath, tooltip)
+
+    def value(self, fs):
+        return sum(f['metrics'].get('exptime') or 0 for f in fs) if self.by_time else len(fs)
+
+    def label(self, fs):
+        n = len(fs)
+        t = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in fs))
+        return f'{n} · {t}'
+
+    def _order(self, col, totals):
+        names = [n for (c, n) in self.nodes if c == col]
+        if col == 0:
+            return sorted(names)
+        if col == 1:   # good outcomes on top, rejects below
+            rank = {'ok': 0, 'suspect, kept': 1, 'kept by you (was reject)': 2, 'rejected by you': 4}
+            return sorted(names, key=lambda n: (rank.get(n, 3), -totals[(col, n)]))
+        if col == 2:
+            rank = {'WBPP: project folder': 0, 'kept, in reject folder (Restore…)': 1}
+            return sorted(names, key=lambda n: rank.get(n, 2))
+
+    def paintEvent(self, _ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.fillRect(self.rect(), self.palette().window())
+        self._hits = []
+        frames_of = {}
+        for (a, b), fs in self.links.items():
+            if a[0] == 0:                       # the first column has no incoming links
+                frames_of.setdefault(a, []).extend(fs)
+            frames_of.setdefault(b, []).extend(fs)
+        totals = {k: self.value(fs) for k, fs in frames_of.items()}
+        if not totals:
+            return
+        W, H = self.width(), self.height()
+        top, bottom, left, right = 34, 14, 20, 300
+        nodew, gap = 14, 12
+        ncol = 3
+        colx = [left + i * (W - left - right - nodew) / (ncol - 1) for i in range(ncol)]
+        cols = [self._order(c, totals) for c in range(ncol)]
+        maxn = max(len(c) for c in cols)
+        scale = (H - top - bottom - gap * (maxn - 1)) / max(sum(totals[(0, n)] for n in cols[0]), 1e-9)
+        rect = {}
+        for c, names in enumerate(cols):
+            used = sum(totals[(c, n)] for n in names) * scale + gap * (len(names) - 1)
+            y = top
+            for n in names:
+                h = max(totals[(c, n)] * scale, 1.5)
+                rect[(c, n)] = QRectF(colx[c], y, nodew, h)
+                y += h + gap
+        # links: stacked in target order at the source, in source order at the target
+        out_y = {k: r.top() for k, r in rect.items()}
+        in_y = dict(out_y)
+        order = {k: i for c, names in enumerate(cols) for i, k in enumerate((c, n) for n in names)}
+        for (a, b) in sorted(self.links, key=lambda ab: (order[ab[0]], order[ab[1]])):
+            fs = self.links[(a, b)]
+            h = self.value(fs) * scale
+            if h <= 0:
+                continue
+            x0, x1 = rect[a].right(), rect[b].left()
+            y0, y1 = out_y[a], in_y[b]
+            out_y[a] += h
+            in_y[b] += h
+            mx = (x0 + x1) / 2
+            path = QPainterPath(QPointF(x0, y0))
+            path.cubicTo(mx, y0, mx, y1, x1, y1)
+            path.lineTo(x1, y1 + h)
+            path.cubicTo(mx, y1 + h, mx, y0 + h, x0, y0 + h)
+            path.closeSubpath()
+            col = QColor(self.nodes[b])          # a band takes the colour of where it goes
+            col.setAlpha(95)
+            p.fillPath(path, col)
+            self._hits.append((path, f'{a[1]} → {b[1]}: {self.label(fs)}'))
+        # nodes + labels
+        p.setPen(Qt.NoPen)
+        fm = p.fontMetrics()
+        for k, r in rect.items():
+            p.setBrush(self.nodes[k])
+            p.drawRect(r)
+            text = f'{k[1]}  ({self.label(frames_of[k])})'
+            p.setPen(self.palette().windowText().color())
+            if k[0] < 2 and r.height() > fm.height() * 2:   # tall middle nodes: count on a 2nd line
+                text = f'{k[1]}\n{self.label(frames_of[k])}'
+            p.drawText(QRectF(r.right() + 6, r.center().y() - fm.height() * 1.5, 400, fm.height() * 3),
+                       Qt.AlignLeft | Qt.AlignVCenter, text)
+            p.setPen(Qt.NoPen)
+        p.setPen(QColor(150, 150, 150))
+        hf = QFont(self.font())
+        hf.setBold(True)
+        p.setFont(hf)
+        for c, x in enumerate(colx):
+            p.drawText(QPointF(x, 18), self.HEADERS[c])
+
+    def mouseMoveEvent(self, ev):
+        for path, tip in reversed(self._hits):
+            if tip and path.contains(ev.position()):
+                self.setToolTip(tip)
+                return
+        self.setToolTip('')
+
+
+def show(parent, store, frames):
+    dlg = QDialog(parent)
+    dlg.setWindowTitle('Frame flow: where every frame ends up')
+    view = SankeyView(store, frames)
+    chk = QCheckBox('Size by integration time (otherwise by frame count)')
+    chk.setChecked(True)
+
+    def toggled(on):
+        view.by_time = on
+        view.update()
+
+    chk.toggled.connect(toggled)
+    kept = [f for f in frames if not store.is_rejected(f)]
+    t = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in kept))
+    total = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in frames))
+    note = QLabel(f'Project: {len(frames)} frames ({total}). WBPP will stack <b>{len(kept)}</b> of them '
+                  f'(<b>{t}</b>) once the rejects are moved out. Hover over a band for its numbers. '
+                  'Whole project, all groups.')
+    note.setWordWrap(True)
+    btns = QDialogButtonBox(QDialogButtonBox.Close)
+    copy = btns.addButton('Copy image', QDialogButtonBox.ActionRole)
+    copy.clicked.connect(lambda: QApplication.clipboard().setPixmap(view.grab()))
+    btns.rejected.connect(dlg.reject)
+    row = QHBoxLayout()
+    row.addWidget(chk)
+    row.addStretch(1)
+    lay = QVBoxLayout(dlg)
+    lay.addLayout(row)
+    lay.addWidget(view, 1)
+    lay.addWidget(note)
+    lay.addWidget(btns)
+    dlg.resize(1250, 680)
+    dlg.exec()

@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, scan_iter,
                      write_candidates)
 from .scoring import MIN_GROUP, night_of
-from . import movedialog
+from . import movedialog, sankey
 from .align import align
 from .imageview import ImageView
 from .scoring import _limits
@@ -38,15 +38,19 @@ BORDER = {'reject': QColor(230, 50, 50), 'suspect': QColor(240, 190, 30), 'refer
 APP = 'NightSift'
 VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('ok', 'OK'), ('kept', 'Kept'),
          ('rejected', 'Rejected'), ('mine', 'My choices')]
-VIEW_TIPS = {'ok': 'Frames NightSift found no problem with (not suspect, not rejected)',
-             'kept': 'Everything that stays in the project: OK + suspect frames you did not reject',
+VIEW_TIPS = {'flagged': 'Suspect + Rejected: everything that needs or got a second look',
+             'suspect': 'Borderline frames still in the project (a suspect you reject moves to Rejected)',
+             'ok': 'Frames NightSift found no problem with, plus rejects you chose to keep',
+             'kept': 'Everything that stays in the project: OK + Suspect',
+             'rejected': 'Rejected automatically or by you; what Move rejects… takes out of the project',
              'mine': 'Only frames where you overruled NightSift (X / Reject / Keep selected). U undoes a choice.'}
 
 
 def in_view(view, f, store):
-    """Whether frame f belongs on the tab `view` (used for filtering and for the tab counts)."""
+    """Whether frame f belongs on the tab `view` (used for filtering and for the tab counts).
+    OK + Suspect + Rejected = All, and the same split as the status bar."""
     rej = store.is_rejected(f)
-    return {'all': True, 'flagged': f['tier'] != 'ok' or rej, 'suspect': f['tier'] == 'suspect',
+    return {'all': True, 'flagged': f['tier'] == 'suspect' or rej, 'suspect': f['tier'] == 'suspect' and not rej,
             'ok': not rej and f['tier'] != 'suspect', 'kept': not rej, 'rejected': rej,
             'mine': f['name'] in store.decisions}[view]
 TIER_BG = {'reject': QColor(120, 30, 30), 'suspect': QColor(110, 90, 20)}
@@ -120,8 +124,8 @@ def why_text(f):
 
 class FrameModel(QAbstractTableModel):
     COLS = ['Folder', 'Filter', 'Time', 'Status', 'Severity', 'Why', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″',
-            'Ecc', 'SNR', 'Weight', 'Sky ×', 'File']
-    NUMERIC = {'Severity', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'SNR', 'Weight', 'Sky ×'}
+            'Ecc', 'Trail', 'SNR', 'Weight', 'Sky ×', 'File']
+    NUMERIC = {'Severity', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'Trail', 'SNR', 'Weight', 'Sky ×'}
     TIPS = {'Severity': 'How bad the worst check is: 0% = just past the suspect limit, 100% = at the reject '
                         'limit, more = past it. Blank = inside the OK zone. Sort by it to rank the suspects '
                         '(follows the strictness slider)',
@@ -129,6 +133,8 @@ class FrameModel(QAbstractTableModel):
             'HFR': 'Half-flux radius in pixels (NINA definition)',
             'HFR %': 'HFR vs the median frame of the same night + filter (>100% = bigger stars)',
             'FWHM″': 'Star FWHM in arcseconds (absolute: compare nights with this)',
+            'Trail': 'Guiding / tracking failure: share of the typical star\'s light in a hook, zigzag or streak '
+                     'outside its round shape. Judged on the frame alone. 0% = round stars',
             'Ecc': 'Eccentricity, PixInsight scale: 0 = round, >0.55 noticeably elongated',
             'SNR': 'SNR of a typical bright star: falls with clouds, bright sky and blur',
             'Weight': '(SNR vs group median)² — roughly this frame\'s share of signal in the stack',
@@ -189,8 +195,8 @@ class FrameModel(QAbstractTableModel):
                 return f['name']
             v = {'Stars': m.get('nstars', 0), 'Stars %': f['r_stars'], 'HFR': m.get('hfr', np.nan),
                  'HFR %': f['r_hfr'], 'FWHM″': m.get('fwhm', np.nan) * m.get('scale', np.nan),
-                 'Ecc': m.get('ecc', np.nan), 'SNR': m.get('snr', np.nan), 'Weight': f['weight'],
-                 'Sky ×': f['r_sky']}[c]
+                 'Ecc': m.get('ecc', np.nan), 'Trail': m.get('trail', np.nan), 'SNR': m.get('snr', np.nan),
+                 'Weight': f['weight'], 'Sky ×': f['r_sky']}[c]
             v = np.nan if v is None else v
             if sort:
                 return float(v) if np.isfinite(v) else -1.0
@@ -198,6 +204,8 @@ class FrameModel(QAbstractTableModel):
                 return '-'
             if c in ('Stars %', 'HFR %', 'Weight'):
                 return _fmt_pct(v)
+            if c == 'Trail':
+                return f'{v:.1%}'
             if c in ('HFR', 'Ecc', 'Sky ×'):
                 return f'{v:.2f}'
             if c == 'FWHM″':
@@ -349,6 +357,11 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.chk_watch)
         r2.addWidget(self.spin_watch)
         r2.addSpacing(20)
+        self.btn_flow = QPushButton('Frame flow…')
+        self.btn_flow.setToolTip('Diagram of where every frame ends up: by filter and verdict, into the project '
+                                 'folder WBPP stacks or the reject folder')
+        self.btn_flow.clicked.connect(self.show_flow)
+        r2.addWidget(self.btn_flow)
         self.btn_move = QPushButton('Move rejects…')
         self.btn_move.setToolTip('Preview, then move rejected frames out of the project (never deletes)')
         self.btn_move.clicked.connect(self.move_rejects)
@@ -1040,6 +1053,7 @@ class MainWindow(QMainWindow):
                 self.tabs.setTabText(i, f'{label} ({sum(in_view(key, f, self.store) for f in fs)})')
         n = len(self.frames)
         nrej = sum(self.store.is_rejected(f) for f in self.frames) if self.store else 0
+        mine = sum(self.store.decisions.get(f['name']) == 'reject' for f in self.frames) if self.store else 0
         nsus = sum(f['tier'] == 'suspect' and not self.store.is_rejected(f) for f in self.frames)
         integ = ''
         if self.store and self.frames:
@@ -1052,7 +1066,9 @@ class MainWindow(QMainWindow):
                                        '<table><tr><th></th><th>&nbsp;ok</th><th>&nbsp;suspect</th>'
                                        f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>'
                                        '<br><i>Right-click for the per-filter breakdown</i>')
-        self.lbl_counts.setText(f'  {n} frames · {nrej} reject · {nsus} suspect · {n - nrej - nsus} ok · '
+        scope = '' if not self.proxy.group else 'project: '
+        yours = f' ({mine} by you)' if mine else ''
+        self.lbl_counts.setText(f'  {scope}{n} frames · {nrej} reject{yours} · {nsus} suspect · {n - nrej - nsus} ok · '
                                 f'{integ}showing {self.proxy.rowCount()} · {self._scan_time_text()}  ')
 
     def _counts_menu(self, pos):
@@ -1060,7 +1076,12 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         menu.addAction('Integration time by filter…', self.show_integration)
+        menu.addAction('Frame flow…', self.show_flow)
         menu.exec(self.lbl_counts.mapToGlobal(pos))
+
+    def show_flow(self):
+        if self.store and self.frames:
+            sankey.show(self, self.store, self.frames)
 
     def show_integration(self):
         """Per-filter breakdown of the whole project: how much kept time each filter has, and its share."""
