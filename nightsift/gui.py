@@ -12,8 +12,8 @@ import numpy as np
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel, Qt,
                             QThread, QTimer, Signal)
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPalette, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
-                               QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QProgressBar,
                                QPushButton, QSlider, QSpinBox, QSplitter, QStyleFactory, QTableView,
                                QTableWidget, QTableWidgetItem, QTabBar, QToolButton, QVBoxLayout, QWidget, QMenu,
@@ -36,8 +36,19 @@ WATCH_SECONDS = 30      # 'Watch for new frames': default seconds between checks
 BORDER = {'reject': QColor(230, 50, 50), 'suspect': QColor(240, 190, 30), 'reference': QColor(70, 150, 255)}
 
 APP = 'NightSift'
-VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('kept', 'Kept'), ('rejected', 'Rejected'),
-         ('mine', 'My choices')]
+VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('ok', 'OK'), ('kept', 'Kept'),
+         ('rejected', 'Rejected'), ('mine', 'My choices')]
+VIEW_TIPS = {'ok': 'Frames NightSift found no problem with (not suspect, not rejected)',
+             'kept': 'Everything that stays in the project: OK + suspect frames you did not reject',
+             'mine': 'Only frames where you overruled NightSift (X / Reject / Keep selected). U undoes a choice.'}
+
+
+def in_view(view, f, store):
+    """Whether frame f belongs on the tab `view` (used for filtering and for the tab counts)."""
+    rej = store.is_rejected(f)
+    return {'all': True, 'flagged': f['tier'] != 'ok' or rej, 'suspect': f['tier'] == 'suspect',
+            'ok': not rej and f['tier'] != 'suspect', 'kept': not rej, 'rejected': rej,
+            'mine': f['name'] in store.decisions}[view]
 TIER_BG = {'reject': QColor(120, 30, 30), 'suspect': QColor(110, 90, 20)}
 MIN_S, MAX_S, DEFAULT_S = 0.5, 2.0, 1.0
 
@@ -215,9 +226,7 @@ class FrameFilter(QSortFilterProxyModel):
         f = src.frames[row]
         if self.group and f['group'] != self.group:
             return False
-        rej = src.store.is_rejected(f)
-        return {'all': True, 'flagged': f['tier'] != 'ok' or rej, 'suspect': f['tier'] == 'suspect',
-                'kept': not rej, 'rejected': rej, 'mine': f['name'] in src.store.decisions}[self.view]
+        return in_view(self.view, f, src.store)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -353,10 +362,10 @@ class MainWindow(QMainWindow):
         self.groups.setToolTip('Click a row to show only that night + filter; click "All groups" to reset')
 
         self.tabs = QTabBar()
-        for _, label in VIEWS:
+        for i, (key, label) in enumerate(VIEWS):
             self.tabs.addTab(label)
-        self.tabs.setTabToolTip(len(VIEWS) - 1, 'Only frames where you overruled NightSift (X / Reject / Keep '
-                                               'selected). U undoes a choice.')
+            if key in VIEW_TIPS:
+                self.tabs.setTabToolTip(i, VIEW_TIPS[key])
         self.tabs.currentChanged.connect(self._tab_changed)
         self.btn_allgroups = QPushButton('All groups')
         self.btn_allgroups.clicked.connect(lambda: self.groups.clearSelection())
@@ -534,6 +543,8 @@ class MainWindow(QMainWindow):
         self.lbl_status = QLabel('')
         self.lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long text never widens the window
         self.lbl_counts = QLabel('')
+        self.lbl_counts.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.lbl_counts.customContextMenuRequested.connect(self._counts_menu)
         self.lbl_watch = QLabel('')          # watch spinner / countdown
         self.lbl_watch.hide()
         self.statusBar().addWidget(self.lbl_status, 1)
@@ -1012,9 +1023,11 @@ class MainWindow(QMainWindow):
             self.show_frame(cur)
 
     def _update_counts(self):
-        if self.store:
-            k = len(self.store.decisions)
-            self.tabs.setTabText(len(VIEWS) - 1, f'My choices ({k})' if k else 'My choices')
+        if self.store:   # tab counts follow the group selection, like the table itself
+            g = self.proxy.group
+            fs = [f for f in self.frames if not g or f['group'] == g]
+            for i, (key, label) in enumerate(VIEWS):
+                self.tabs.setTabText(i, f'{label} ({sum(in_view(key, f, self.store) for f in fs)})')
         n = len(self.frames)
         nrej = sum(self.store.is_rejected(f) for f in self.frames) if self.store else 0
         nsus = sum(f['tier'] == 'suspect' and not self.store.is_rejected(f) for f in self.frames)
@@ -1027,9 +1040,69 @@ class MainWindow(QMainWindow):
                 r['ok'], r['suspect'], r['reject'], r['ok'] + r['suspect'])) + '</tr>' for k, r in it.items())
             self.lbl_counts.setToolTip('<b>Integration time</b> (kept = ok + suspect, what stays in the project)'
                                        '<table><tr><th></th><th>&nbsp;ok</th><th>&nbsp;suspect</th>'
-                                       f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>')
+                                       f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>'
+                                       '<br><i>Right-click for the per-filter breakdown</i>')
         self.lbl_counts.setText(f'  {n} frames · {nrej} reject · {nsus} suspect · {n - nrej - nsus} ok · '
                                 f'{integ}showing {self.proxy.rowCount()} · {self._scan_time_text()}  ')
+
+    def _counts_menu(self, pos):
+        if not (self.store and self.frames):
+            return
+        menu = QMenu(self)
+        menu.addAction('Integration time by filter…', self.show_integration)
+        menu.exec(self.lbl_counts.mapToGlobal(pos))
+
+    def show_integration(self):
+        """Per-filter breakdown of the whole project: how much kept time each filter has, and its share."""
+        it = integration_by_filter(self.store, self.frames)
+        nframes = {}
+        for f in self.frames:
+            if not self.store.is_rejected(f):
+                k = f['metrics'].get('filter') or '?'
+                nframes[k] = nframes.get(k, 0) + 1
+        nframes['total'] = sum(nframes.values())
+        total_kept = it['total']['ok'] + it['total']['suspect']
+        cols = ['Filter', 'Kept frames', 'Kept time', 'Share', 'OK', 'Suspect', 'Rejected']
+        rows = []
+        for k, r in it.items():
+            kept = r['ok'] + r['suspect']
+            share = f'{100 * kept / total_kept:.0f}%' if total_kept else '-'
+            rows.append([k, str(nframes.get(k, 0)), fmt_duration(kept), share, fmt_duration(r['ok']),
+                         fmt_duration(r['suspect']), fmt_duration(r['reject'])])
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Integration time by filter')
+        t = QTableWidget(len(rows), len(cols))
+        t.setHorizontalHeaderLabels(cols)
+        t.verticalHeader().hide()
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for i, row in enumerate(rows):
+            for c, v in enumerate(row):
+                item = QTableWidgetItem(v)
+                if c:
+                    item.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
+                if row[0] == 'total':
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                t.setItem(i, c, item)
+        t.resizeColumnsToContents()
+        t.horizontalHeader().setStretchLastSection(True)
+        note = QLabel('Kept = OK + suspect frames you did not reject: what WBPP will integrate. '
+                      'Share = this filter\'s part of the total kept time. Whole project, all groups.')
+        note.setWordWrap(True)
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        copy = btns.addButton('Copy', QDialogButtonBox.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            '\n'.join('\t'.join(r) for r in [cols] + rows)))
+        btns.rejected.connect(dlg.reject)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(t)
+        lay.addWidget(note)
+        lay.addWidget(btns)
+        w = sum(t.columnWidth(c) for c in range(len(cols))) + 40
+        dlg.resize(max(w, 520), t.verticalHeader().defaultSectionSize() * (len(rows) + 1) + 140)
+        dlg.exec()
 
     def _scan_time_text(self):
         """Elapsed time while scanning; otherwise the last completed scan of this project."""
