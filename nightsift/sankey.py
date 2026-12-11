@@ -189,6 +189,10 @@ def show(parent, store, frames):
         view.update()
 
     chk.toggled.connect(toggled)
+    exps = {f['metrics'].get('exptime') or 0 for f in frames}
+    if len(exps) == 1:     # one exposure length: time and count draw the very same picture
+        chk.setEnabled(False)
+        chk.setText(f'Sized by frame count = integration time (every frame is {next(iter(exps)):g} s)')
     kept = [f for f in frames if not store.is_rejected(f)]
     t = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in kept))
     total = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in frames))
