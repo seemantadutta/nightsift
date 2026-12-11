@@ -15,6 +15,10 @@ DEST_COLORS = {'wbpp': QColor(90, 170, 110), 'out': QColor(150, 60, 55), 'move':
                'restore': QColor(90, 150, 230)}
 
 
+def _filter(f):
+    return f['metrics'].get('filter') or '?'
+
+
 def _reason_bucket(reasons):
     """The first (decisive) reason of an automatic reject, in a few plain-language groups."""
     r = (reasons or ['?'])[0]
@@ -41,7 +45,7 @@ def flows(store, frames):
         links.setdefault((a, b), []).append(f)
 
     for f in frames:
-        flt = f['metrics'].get('filter') or '?'
+        flt = _filter(f)
         d = store.decisions.get(f['name'])
         rej = store.is_rejected(f)
         if d == 'reject':
@@ -126,39 +130,64 @@ class SankeyView(QWidget):
                 h = max(totals[(c, n)] * scale, 1.5)
                 rect[(c, n)] = QRectF(colx[c], y, nodew, h)
                 y += h + gap
-        # links: stacked in target order at the source, in source order at the target
+        # bands. Filter -> verdict: one band per pair, in the verdict's colour. Verdict -> destination:
+        # split by filter and drawn in the filter's colour, arriving grouped by filter, so each
+        # destination shows how much of every filter ends up there.
+        order = {k: i for c, names in enumerate(cols) for i, k in enumerate((c, n) for n in names)}
+        fidx = {n: i for i, n in enumerate(cols[0])}
+        bands = []                                   # (source, target, filter or None, frames)
+        for (a, b), fs in self.links.items():
+            if a[0] == 0:
+                bands.append((a, b, None, fs))
+            else:
+                by = {}
+                for f in fs:
+                    by.setdefault(_filter(f), []).append(f)
+                bands += [(a, b, flt, sub) for flt, sub in by.items()]
+        fk = lambda flt: -1 if flt is None else fidx.get(flt, len(fidx))
         out_y = {k: r.top() for k, r in rect.items()}
         in_y = dict(out_y)
-        order = {k: i for c, names in enumerate(cols) for i, k in enumerate((c, n) for n in names)}
-        for (a, b) in sorted(self.links, key=lambda ab: (order[ab[0]], order[ab[1]])):
-            fs = self.links[(a, b)]
+        y0s, y1s = {}, {}
+        for i in sorted(range(len(bands)), key=lambda i: (order[bands[i][0]], order[bands[i][1]], fk(bands[i][2]))):
+            a = bands[i][0]
+            y0s[i] = out_y[a]
+            out_y[a] += self.value(bands[i][3]) * scale
+        for i in sorted(range(len(bands)), key=lambda i: (order[bands[i][1]], fk(bands[i][2]), order[bands[i][0]])):
+            b = bands[i][1]
+            y1s[i] = in_y[b]
+            in_y[b] += self.value(bands[i][3]) * scale
+        for i, (a, b, flt, fs) in enumerate(bands):
             h = self.value(fs) * scale
             if h <= 0:
                 continue
             x0, x1 = rect[a].right(), rect[b].left()
-            y0, y1 = out_y[a], in_y[b]
-            out_y[a] += h
-            in_y[b] += h
+            y0, y1 = y0s[i], y1s[i]
             mx = (x0 + x1) / 2
             path = QPainterPath(QPointF(x0, y0))
             path.cubicTo(mx, y0, mx, y1, x1, y1)
             path.lineTo(x1, y1 + h)
             path.cubicTo(mx, y1 + h, mx, y0 + h, x0, y0 + h)
             path.closeSubpath()
-            col = QColor(self.nodes[b])          # a band takes the colour of where it goes
-            col.setAlpha(95)
+            col = QColor(self.nodes[b] if flt is None else filter_color(flt))
+            col.setAlpha(95 if flt is None else 120)
             p.fillPath(path, col)
-            self._hits.append((path, f'{a[1]} → {b[1]}: {self.label(fs)}'))
+            what = f'{a[1]} → {b[1]}' if flt is None else f'{flt}: {a[1]} → {b[1]}'
+            self._hits.append((path, f'{what}: {self.label(fs)}'))
         # nodes + labels
         p.setPen(Qt.NoPen)
         fm = p.fontMetrics()
+        ink = self.palette().windowText().color()
         for k, r in rect.items():
+            fs_k = frames_of[k]
+            if k[0] == 2:      # destinations: one block per filter, a line per filter beside it
+                self._draw_tally(p, fm, ink, r, k[1], fs_k, cols[0], scale)
+                continue
             p.setBrush(self.nodes[k])
             p.drawRect(r)
-            text = f'{k[1]}  ({self.label(frames_of[k])})'
-            p.setPen(self.palette().windowText().color())
-            if k[0] < 2 and r.height() > fm.height() * 2:   # tall middle nodes: count on a 2nd line
-                text = f'{k[1]}\n{self.label(frames_of[k])}'
+            text = f'{k[1]}  ({self.label(fs_k)})'
+            p.setPen(ink)
+            if r.height() > fm.height() * 2:   # tall nodes: count on a 2nd line
+                text = f'{k[1]}\n{self.label(fs_k)}'
             p.drawText(QRectF(r.right() + 6, r.center().y() - fm.height() * 1.5, 400, fm.height() * 3),
                        Qt.AlignLeft | Qt.AlignVCenter, text)
             p.setPen(Qt.NoPen)
@@ -168,6 +197,39 @@ class SankeyView(QWidget):
         p.setFont(hf)
         for c, x in enumerate(colx):
             p.drawText(QPointF(x, 18), self.HEADERS[c])
+
+    def _draw_tally(self, p, fm, ink, r, name, fs, filters, scale):
+        """A destination node as stacked filter-coloured blocks (same order as the arriving bands),
+        labelled with the destination's total and, when there is room, one line per filter with
+        its frames, time and share of that destination."""
+        by = {}
+        for f in fs:
+            by.setdefault(_filter(f), []).append(f)
+        names = [n for n in filters if n in by] + sorted(n for n in by if n not in filters)
+        total = self.value(fs) or 1
+        y = r.top()
+        for n in names:
+            h = self.value(by[n]) * scale
+            p.setBrush(filter_color(n))
+            p.setPen(Qt.NoPen)
+            p.drawRect(QRectF(r.left(), y, r.width(), max(h, 0.5)))
+            y += h
+        lh = fm.height()
+        lines = 1 + len(names) if r.height() >= lh * (1.4 + len(names)) and len(names) > 1 else 1
+        y = r.center().y() - lines * lh / 2
+        p.setPen(ink)
+        p.drawText(QRectF(r.right() + 6, y, 420, lh), Qt.AlignLeft | Qt.AlignVCenter,
+                   f'{name}  ({self.label(fs)})')
+        if lines == 1:
+            return
+        for n in names:
+            y += lh
+            p.setBrush(filter_color(n))
+            p.setPen(Qt.NoPen)
+            p.drawRect(QRectF(r.right() + 10, y + lh / 2 - 4, 8, 8))
+            p.setPen(ink)
+            p.drawText(QRectF(r.right() + 24, y, 400, lh), Qt.AlignLeft | Qt.AlignVCenter,
+                       f'{n}  {self.label(by[n])}  ({100 * self.value(by[n]) / total:.0f}%)')
 
     def mouseMoveEvent(self, ev):
         for path, tip in reversed(self._hits):
