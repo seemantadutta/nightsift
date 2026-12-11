@@ -1,9 +1,11 @@
 # NightSift
 
 Project page: https://seemantadutta.github.io/nightsift/  
-Latest release: [NightSift 1.1.0](https://github.com/seemantadutta/nightsift/releases/tag/v1.1.0)
+Latest release: [NightSift 1.1.1](https://github.com/seemantadutta/nightsift/releases/tag/v1.1.1)
 
 Fast culling of astrophotography subframes (FITS lights).
+
+![NightSift main window: groups and tabs with frame counts, the frame table, the selected sub, and a weight timeline with rejects circled in red and suspects in yellow](docs/screenshot.jpg)
 
 NightSift works in two stages:
 
@@ -24,6 +26,8 @@ pip install -e .
 
 Dependencies: numpy, sep, opencv-python, PySide6.
 
+**Upgrading from 1.1.0:** the measurements changed in 1.1.1 (the new trail check), so the next scan of a project measures every frame again, including frames already in the reject folder. Your own reject and keep choices are kept. Frames you looked at but left alone are not recorded as kept, so after the rescan check the Rejected tab (sort by Trail) for any newly rejected frames you want to keep.
+
 ## Run
 
 **Desktop app:**
@@ -40,7 +44,7 @@ The status bar shows the total integration time kept (ok + suspect frames); hove
 
 The frame tabs (All, Flagged, Suspect, OK, Kept, Rejected, My choices) show how many frames each holds; **OK** is the frames with no problem found, **Kept** is OK plus the suspects you did not reject. The **Severity** column puts every check on one scale (0 % = just past the suspect limit, 100 % = at the reject limit), so sorting the Suspect tab by it brings the worst suspects to the top. OK + Suspect + Rejected always adds up to All; a suspect you reject moves to Rejected.
 
-**Cull summary…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder you stack or the reject folder. Bands can be sized by integration time or frame count.
+**Cull summary…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder (ready for stacking) or the reject folder. Each destination shows how much of every filter ends up there, and hovering over a band or node shows its frames, time and share. Bands can be sized by integration time or frame count.
 
 Right-click the picture to reject or keep the frame selected in the list (same as X), or undo your choice. The **#** column numbers the rows as they are shown (1, 2, 3… in any sort order).
 
