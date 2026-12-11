@@ -178,19 +178,25 @@ class SankeyView(QWidget):
         fm = p.fontMetrics()
         ink = self.palette().windowText().color()
         for k, r in rect.items():
-            fs_k = frames_of[k]
-            if k[0] == 2:      # destinations: one block per filter, a line per filter beside it
-                self._draw_tally(p, fm, ink, r, k[1], fs_k, cols[0], scale)
-                continue
-            p.setBrush(self.nodes[k])
-            p.drawRect(r)
-            text = f'{k[1]}  ({self.label(fs_k)})'
-            p.setPen(ink)
-            if r.height() > fm.height() * 2:   # tall nodes: count on a 2nd line
-                text = f'{k[1]}\n{self.label(fs_k)}'
-            p.drawText(QRectF(r.right() + 6, r.center().y() - fm.height() * 1.5, 400, fm.height() * 3),
-                       Qt.AlignLeft | Qt.AlignVCenter, text)
             p.setPen(Qt.NoPen)
+            if k[0] == 2:      # destinations: one block per filter, a line per filter beside it
+                self._draw_tally(p, fm, ink, r, k[1], frames_of[k], cols[0], scale)
+            else:
+                p.setBrush(self.nodes[k])
+                p.drawRect(r)
+        # labels of the first two columns last, on a backing box so bands never run through the text,
+        # and pushed down where small neighbouring nodes would make them overlap
+        lh = fm.height()
+        for c in (0, 1):
+            below = -1e9
+            for n in cols[c]:
+                r, fs_k = rect[(c, n)], frames_of[(c, n)]
+                two = r.height() > lh * 2                 # tall nodes: count on a 2nd line
+                text = f'{n}\n{self.label(fs_k)}' if two else f'{n}  ({self.label(fs_k)})'
+                hgt = lh * (2 if two else 1)
+                y = max(r.center().y() - hgt / 2, below + 1)
+                box = self._text(p, QRectF(r.right() + 6, y, 420, hgt), text, ink)
+                below = box.bottom()
         p.setPen(QColor(150, 150, 150))
         hf = QFont(self.font())
         hf.setBold(True)
@@ -217,19 +223,29 @@ class SankeyView(QWidget):
         lh = fm.height()
         lines = 1 + len(names) if r.height() >= lh * (1.4 + len(names)) and len(names) > 1 else 1
         y = r.center().y() - lines * lh / 2
-        p.setPen(ink)
-        p.drawText(QRectF(r.right() + 6, y, 420, lh), Qt.AlignLeft | Qt.AlignVCenter,
-                   f'{name}  ({self.label(fs)})')
+        self._text(p, QRectF(r.right() + 6, y, 420, lh), f'{name}  ({self.label(fs)})', ink)
         if lines == 1:
             return
         for n in names:
             y += lh
+            self._text(p, QRectF(r.right() + 24, y, 400, lh),
+                       f'{n}  {self.label(by[n])}  ({100 * self.value(by[n]) / total:.0f}%)', ink)
             p.setBrush(filter_color(n))
             p.setPen(Qt.NoPen)
             p.drawRect(QRectF(r.right() + 10, y + lh / 2 - 4, 8, 8))
-            p.setPen(ink)
-            p.drawText(QRectF(r.right() + 24, y, 400, lh), Qt.AlignLeft | Qt.AlignVCenter,
-                       f'{n}  {self.label(by[n])}  ({100 * self.value(by[n]) / total:.0f}%)')
+
+    def _text(self, p, area, text, ink):
+        """Left-aligned text on a rounded box in the window colour; returns the box."""
+        flags = Qt.AlignLeft | Qt.AlignVCenter
+        box = p.boundingRect(area, flags, text).adjusted(-3, -1, 3, 1)
+        bg = QColor(self.palette().window().color())
+        bg.setAlpha(225)
+        p.setPen(Qt.NoPen)
+        p.setBrush(bg)
+        p.drawRoundedRect(box, 3, 3)
+        p.setPen(ink)
+        p.drawText(area, flags, text)
+        return box
 
     def mouseMoveEvent(self, ev):
         for path, tip in reversed(self._hits):
