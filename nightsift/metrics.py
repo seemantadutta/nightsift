@@ -10,7 +10,7 @@ import sep
 
 from .fitsio import read_fits
 
-METRICS_VERSION = 2   # bump when measurements change, so cached values get re-measured
+METRICS_VERSION = 3   # bump when measurements change, so cached values get re-measured (3: trail)
 PREVIEW_MAX_W = 2100   # preview width target (pixels)
 STAMP_R = 12           # cutout radius for full-res star measurement
 MAX_STARS = 500        # brightest stars used for HFR / shape
@@ -72,6 +72,59 @@ def stamp_shapes(img, x, y):
     return dict(hfr=hfr, elong=elong, fwhm=fwhm, flux=swi, noise=noise)
 
 
+TRAIL_R = 40           # composite-star radius (full-res px): long enough to hold a guiding hook
+TRAIL_STARS = 150      # brightest unsaturated stars stacked into the composite
+_ty, _tx = np.mgrid[-TRAIL_R:TRAIL_R + 1, -TRAIL_R:TRAIL_R + 1].astype(np.float32)
+_tri = np.round(np.hypot(_tx, _ty)).astype(int)
+_tring = [_tri == r for r in range(5, TRAIL_R + 1)]
+
+
+def trail_metric(img, x, y):
+    """Guiding / tracking failure, judged on the frame alone (no group needed: a night can be mostly trailed).
+
+    Every star of a trailed frame carries the same smear, so the median of the brightest stars' cutouts
+    (each centred on its centre of light and scaled to its flux) shows that shared shape with little
+    noise, while neighbours, aberrations that change across the field, and grain average out. The result
+    is the share of the composite's light that sticks out of its round profile: per ring around the
+    centre, what lies more than 5 sigma above the ring's median, after a light blur so pixel noise does
+    not count. Round stars, however large, soft or defocused: ~0. Hooks, zigzags, streaks: > 0."""
+    R = TRAIL_R
+    h, w = img.shape
+    m = 2 * R
+    stamps = []
+    for xi, yi in zip(np.round(x).astype(int), np.round(y).astype(int)):
+        if not (m <= xi < w - m and m <= yi < h - m):
+            continue
+        # centre on the star's centre of light (pixels above 20% of its peak), not its brightest pixel:
+        # identical shapes then line up whether they are points, hooks, smooth trails or defocused discs
+        st = img[yi - R:yi + R + 1, xi - R:xi + R + 1].astype(np.float32)
+        st -= np.median(np.concatenate([st[0], st[-1], st[:, 0], st[:, -1]]))
+        wgt = np.where(st > 0.2 * st.max(), st, 0)
+        if wgt.sum() <= 0:
+            continue
+        xi += int(round(float((wgt * _tx).sum() / wgt.sum())))
+        yi += int(round(float((wgt * _ty).sum() / wgt.sum())))
+        st = img[yi - R:yi + R + 1, xi - R:xi + R + 1].astype(np.float32)
+        st -= np.median(np.concatenate([st[0], st[-1], st[:, 0], st[:, -1]]))
+        f = st[_tri <= R].sum()
+        if f > 0:
+            stamps.append(st / f)
+        if len(stamps) >= TRAIL_STARS:
+            break
+    if len(stamps) < 20:
+        return np.nan
+    c = np.clip(np.median(np.array(stamps), axis=0), 0, None)
+    c = cv2.GaussianBlur(c, (0, 0), 2)
+    tot = c[_tri <= R].sum()
+    out = 0.0
+    for m in _tring:
+        v = c[m]
+        med = np.median(v)
+        sig = 1.4826 * np.median(np.abs(v - med)) + 1e-6
+        out += np.clip(v - med - 5 * sig, 0, None).sum()
+    return float(out / tot)
+
+
 def _trimmed_mean(a, lo=25, hi=75):
     """Mean of the middle 50%: robust like a median but not quantised (FWHM areas are integers)."""
     q1, q3 = np.percentile(a, [lo, hi])
@@ -89,16 +142,27 @@ def star_metrics(img, sat_level, det_bin=2):
     objs = sep.extract(b - bmap, 20, err=bkg.globalrms, minarea=4)
     out = dict(bg=float(bkg.globalback), noise=float(bkg.globalrms),
                bg_grad=float(np.percentile(bmap, 95) - np.percentile(bmap, 5)),
-               nstars=0, hfr=np.nan, elong=np.nan, ecc=np.nan, fwhm=np.nan, flux=np.nan, snr=np.nan)
+               nstars=0, hfr=np.nan, elong=np.nan, ecc=np.nan, fwhm=np.nan, flux=np.nan, snr=np.nan,
+               trail=np.nan)
     if len(objs) == 0:
         return out
     peak = objs['peak'] + bmap[objs['y'].astype(int), objs['x'].astype(int)]
-    ok = (objs['flag'] == 0) & (peak < sat_level) & (objs['b'] > 0.3)
+    k, off = det_bin, (det_bin - 1) / 2
+    # trail: every unsaturated detection, blended ones included (trailed stars often run into each other).
+    # Measured at full resolution and on a 2x2-binned copy (same cutout size, twice the sky): long
+    # smooth trails only fit in the second. The larger of the two counts.
+    unsat = peak < sat_level
+    ti = np.argsort(-np.where(unsat, objs['flux'], -np.inf))[:int(unsat.sum())]
+    tx, ty = objs['x'][ti] * k + off, objs['y'][ti] * k + off     # full-res coordinates
+    b2 = b if det_bin == 2 else _bin(img, 2)
+    vals = [trail_metric(img, tx, ty), trail_metric(b2, (tx - 0.5) / 2, (ty - 0.5) / 2)]
+    vals = [v for v in vals if np.isfinite(v)]
+    out['trail'] = max(vals) if vals else np.nan
+    ok = (objs['flag'] == 0) & unsat & (objs['b'] > 0.3)
     out['nstars'] = int(ok.sum())
     if ok.sum() == 0:
         return out
     idx = np.argsort(-np.where(ok, objs['flux'], 0))[:min(MAX_STARS, int(ok.sum()))]
-    k, off = det_bin, (det_bin - 1) / 2
     st = stamp_shapes(img, objs['x'][idx] * k + off, objs['y'][idx] * k + off)
     if st is None:
         return out

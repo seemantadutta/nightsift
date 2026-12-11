@@ -20,6 +20,11 @@ FILTER_COLORS = {'L': QColor(225, 225, 225), 'R': QColor(235, 80, 70), 'G': QCol
                  'OIII': _OIII, 'O': _OIII, 'O3': _OIII}
 RING = {'reject': QColor(255, 40, 40), 'suspect': QColor(255, 200, 0)}
 
+def _num(v):
+    """Cached metrics store nan as null (JSON): treat None as nan."""
+    return np.nan if v is None else v
+
+
 # name -> (label, value getter, limits getter(limits_pair) -> (reject, suspect) or None, lower_is_bad, fmt)
 METRICS = {
     'weight': ('Weight', lambda f: f['weight'] * 100, lambda L: (L[0]['weight'] * 100, L[1]['weight'] * 100),
@@ -34,11 +39,13 @@ METRICS = {
     'stars': ('Stars % of group', lambda f: f['r_stars'] * 100, None, True, '{:.0f}%'),
     'ecc': ('Eccentricity', lambda f: f['metrics'].get('ecc', np.nan), lambda L: (L[0]['ecc'], L[1]['ecc']),
             False, '{:.2f}'),
+    'trail': ('Trail (guiding)', lambda f: _num(f['metrics'].get('trail')) * 100,
+              lambda L: (L[0]['trail'] * 100, L[1]['trail'] * 100), False, '{:.1f}%'),
 }
 
 
 # upper display limit per metric: the few frames above it are pinned to the top edge (▲)
-CAPS = {'weight': 150.0}
+CAPS = {'weight': 150.0, 'trail': 15.0}
 
 
 def filter_color(name):
