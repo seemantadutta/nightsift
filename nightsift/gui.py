@@ -12,17 +12,17 @@ import numpy as np
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel, Qt,
                             QThread, QTimer, Signal)
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPalette, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
-                               QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QProgressBar,
-                               QPushButton, QSlider, QSpinBox, QSplitter, QStyleFactory, QTableView,
+                               QPushButton, QScrollBar, QSlider, QSpinBox, QSplitter, QStyleFactory, QTableView,
                                QTableWidget, QTableWidgetItem, QTabBar, QToolButton, QVBoxLayout, QWidget, QMenu,
                                QSizePolicy)
 
 from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, scan_iter,
                      write_candidates)
 from .scoring import MIN_GROUP, night_of
-from . import movedialog
+from . import movedialog, sankey
 from .align import align
 from .imageview import ImageView
 from .scoring import _limits
@@ -36,10 +36,27 @@ WATCH_SECONDS = 30      # 'Watch for new frames': default seconds between checks
 BORDER = {'reject': QColor(230, 50, 50), 'suspect': QColor(240, 190, 30), 'reference': QColor(70, 150, 255)}
 
 APP = 'NightSift'
-VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('kept', 'Kept'), ('rejected', 'Rejected'),
-         ('mine', 'My choices')]
+VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('ok', 'OK'), ('kept', 'Kept'),
+         ('rejected', 'Rejected'), ('mine', 'My choices')]
+VIEW_TIPS = {'flagged': 'Suspect + Rejected: everything that needs or got a second look',
+             'suspect': 'Borderline frames still in the project (a suspect you reject moves to Rejected)',
+             'ok': 'Frames NightSift found no problem with, plus rejects you chose to keep',
+             'kept': 'Everything that stays in the project: OK + Suspect',
+             'rejected': 'Rejected automatically or by you; what Move rejects… takes out of the project',
+             'mine': 'Only frames where you overruled NightSift (X / Reject / Keep selected). U undoes a choice.'}
+
+
+def in_view(view, f, store):
+    """Whether frame f belongs on the tab `view` (used for filtering and for the tab counts).
+    OK + Suspect + Rejected = All, and the same split as the status bar."""
+    rej = store.is_rejected(f)
+    return {'all': True, 'flagged': f['tier'] == 'suspect' or rej, 'suspect': f['tier'] == 'suspect' and not rej,
+            'ok': not rej and f['tier'] != 'suspect', 'kept': not rej, 'rejected': rej,
+            'mine': f['name'] in store.decisions}[view]
 TIER_BG = {'reject': QColor(120, 30, 30), 'suspect': QColor(110, 90, 20)}
 MIN_S, MAX_S, DEFAULT_S = 0.5, 2.0, 1.0
+TL_HINT = 'Drag to select frames · wheel: zoom · right-drag or Shift+wheel: pan · double-click: show all'
+HIGHLIGHT_BG = QColor(40, 75, 140)   # frames selected on the timeline
 
 
 # ---------------------------------------------------------------------------------------------
@@ -108,13 +125,18 @@ def why_text(f):
 
 
 class FrameModel(QAbstractTableModel):
-    COLS = ['Folder', 'Filter', 'Time', 'Status', 'Why', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc',
-            'SNR', 'Weight', 'Sky ×', 'File']
-    NUMERIC = {'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'SNR', 'Weight', 'Sky ×'}
-    TIPS = {'Stars %': 'Star count vs the median frame of the same night + filter',
+    COLS = ['Folder', 'Filter', 'Time', 'Status', 'Severity', 'Why', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″',
+            'Ecc', 'Trail', 'SNR', 'Weight', 'Sky ×', 'File']
+    NUMERIC = {'Severity', 'Stars', 'Stars %', 'HFR', 'HFR %', 'FWHM″', 'Ecc', 'Trail', 'SNR', 'Weight', 'Sky ×'}
+    TIPS = {'Severity': 'How bad the worst check is: 0% = just past the suspect limit, 100% = at the reject '
+                        'limit, more = past it. Blank = inside the OK zone. Sort by it to rank the suspects '
+                        '(follows the strictness slider)',
+'Stars %': 'Star count vs the median frame of the same night + filter',
             'HFR': 'Half-flux radius in pixels (NINA definition)',
             'HFR %': 'HFR vs the median frame of the same night + filter (>100% = bigger stars)',
             'FWHM″': 'Star FWHM in arcseconds (absolute: compare nights with this)',
+            'Trail': 'Guiding / tracking failure: share of the typical star\'s light in a hook, zigzag or streak '
+                     'outside its round shape. Judged on the frame alone. 0% = round stars',
             'Ecc': 'Eccentricity, PixInsight scale: 0 = round, >0.55 noticeably elongated',
             'SNR': 'SNR of a typical bright star: falls with clouds, bright sky and blur',
             'Weight': '(SNR vs group median)² — roughly this frame\'s share of signal in the stack',
@@ -123,6 +145,13 @@ class FrameModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.frames, self.store = [], None
+        self.highlight = set()     # names selected on the timeline
+
+    def set_highlight(self, names):
+        self.highlight = set(names)
+        if self.frames:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.frames) - 1, len(self.COLS) - 1),
+                                  [Qt.BackgroundRole])
 
     def set_frames(self, frames, store):
         self.beginResetModel()
@@ -164,12 +193,19 @@ class FrameModel(QAbstractTableModel):
                 return {'reject': 0, 'suspect': 1, 'ok': 2}.get(f['tier'], 3) if sort else self.status(f)
             if c == 'Why':
                 return why_text(f)
+            if c == 'Severity':
+                v = f.get('severity', np.nan)
+                if sort:
+                    return 1e9 if v == np.inf else float(v) if np.isfinite(v) else -1e9
+                if v == np.inf:
+                    return 'no stars'
+                return f'{v:.0%}' if np.isfinite(v) and v >= 0 else ''
             if c == 'File':
                 return f['name']
             v = {'Stars': m.get('nstars', 0), 'Stars %': f['r_stars'], 'HFR': m.get('hfr', np.nan),
                  'HFR %': f['r_hfr'], 'FWHM″': m.get('fwhm', np.nan) * m.get('scale', np.nan),
-                 'Ecc': m.get('ecc', np.nan), 'SNR': m.get('snr', np.nan), 'Weight': f['weight'],
-                 'Sky ×': f['r_sky']}[c]
+                 'Ecc': m.get('ecc', np.nan), 'Trail': m.get('trail', np.nan), 'SNR': m.get('snr', np.nan),
+                 'Weight': f['weight'], 'Sky ×': f['r_sky']}[c]
             v = np.nan if v is None else v
             if sort:
                 return float(v) if np.isfinite(v) else -1.0
@@ -177,12 +213,16 @@ class FrameModel(QAbstractTableModel):
                 return '-'
             if c in ('Stars %', 'HFR %', 'Weight'):
                 return _fmt_pct(v)
+            if c == 'Trail':
+                return f'{v:.1%}'
             if c in ('HFR', 'Ecc', 'Sky ×'):
                 return f'{v:.2f}'
             if c == 'FWHM″':
                 return f'{v:.1f}'
             return f'{v:.0f}'
         if role == Qt.BackgroundRole:
+            if f['name'] in self.highlight:
+                return HIGHLIGHT_BG
             if self.store.is_rejected(f):
                 return TIER_BG['reject']
             if f['tier'] == 'suspect':
@@ -210,14 +250,22 @@ class FrameFilter(QSortFilterProxyModel):
         self.group = g
         self.invalidateFilter()
 
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        """Row numbers (the # column) count the rows as shown: 1, 2, 3… whatever the sort order."""
+        if orientation == Qt.Vertical:
+            if role == Qt.DisplayRole:
+                return section + 1
+            if role == Qt.TextAlignmentRole:
+                return int(Qt.AlignRight | Qt.AlignVCenter)
+            return None
+        return super().headerData(section, orientation, role)
+
     def filterAcceptsRow(self, row, parent):
         src = self.sourceModel()
         f = src.frames[row]
         if self.group and f['group'] != self.group:
             return False
-        rej = src.store.is_rejected(f)
-        return {'all': True, 'flagged': f['tier'] != 'ok' or rej, 'suspect': f['tier'] == 'suspect',
-                'kept': not rej, 'rejected': rej, 'mine': f['name'] in src.store.decisions}[self.view]
+        return in_view(self.view, f, src.store)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -330,6 +378,11 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.chk_watch)
         r2.addWidget(self.spin_watch)
         r2.addSpacing(20)
+        self.btn_flow = QPushButton('Cull summary…')
+        self.btn_flow.setToolTip('Diagram of where every frame ends up: by filter and verdict, into the project '
+                                 'folder you stack or the reject folder')
+        self.btn_flow.clicked.connect(self.show_flow)
+        r2.addWidget(self.btn_flow)
         self.btn_move = QPushButton('Move rejects…')
         self.btn_move.setToolTip('Preview, then move rejected frames out of the project (never deletes)')
         self.btn_move.clicked.connect(self.move_rejects)
@@ -353,10 +406,10 @@ class MainWindow(QMainWindow):
         self.groups.setToolTip('Click a row to show only that night + filter; click "All groups" to reset')
 
         self.tabs = QTabBar()
-        for _, label in VIEWS:
+        for i, (key, label) in enumerate(VIEWS):
             self.tabs.addTab(label)
-        self.tabs.setTabToolTip(len(VIEWS) - 1, 'Only frames where you overruled NightSift (X / Reject / Keep '
-                                               'selected). U undoes a choice.')
+            if key in VIEW_TIPS:
+                self.tabs.setTabToolTip(i, VIEW_TIPS[key])
         self.tabs.currentChanged.connect(self._tab_changed)
         self.btn_allgroups = QPushButton('All groups')
         self.btn_allgroups.clicked.connect(lambda: self.groups.clearSelection())
@@ -380,8 +433,16 @@ class MainWindow(QMainWindow):
         self.table.sortByColumn(2, Qt.AscendingOrder)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.verticalHeader().setDefaultSectionSize(22)
-        self.table.verticalHeader().hide()
+        vh = self.table.verticalHeader()     # the # column: row numbers as shown, never sorted
+        vh.setDefaultSectionSize(22)
+        vh.setSectionsClickable(False)
+        vh.setSectionResizeMode(QHeaderView.Fixed)
+        vh.setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.table.setCornerButtonEnabled(False)
+        self.lbl_hash = QLabel('#', self.table)    # title for it, in the table's top-left corner
+        self.lbl_hash.setAlignment(Qt.AlignCenter)
+        self.lbl_hash.setAttribute(Qt.WA_TransparentForMouseEvents)
+        vh.geometriesChanged.connect(self._place_hash)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.selectionModel().currentRowChanged.connect(self._row_changed)
@@ -395,6 +456,8 @@ class MainWindow(QMainWindow):
 
         self.view = ImageView()
         self.view.setFocusPolicy(Qt.NoFocus)        # keys stay with the frame list
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)    # pos arrives in viewport coordinates
+        self.view.customContextMenuRequested.connect(self._view_menu)
         self.view.set_message('Open a project folder to start')
         self.view.zoom_changed.connect(lambda z: self.lbl_zoom.setText(f'{z * 100:.0f}%'))
 
@@ -492,7 +555,7 @@ class MainWindow(QMainWindow):
         self.cmb_metric.setFocusPolicy(Qt.NoFocus)
         self.cmb_metric.currentIndexChanged.connect(
             lambda i: self.timeline.set_metric(self.cmb_metric.itemData(i)))
-        self.lbl_sel = QLabel('Drag across the chart to select a range of frames')
+        self.lbl_sel = QLabel(TL_HINT)
         self.lbl_sel.setStyleSheet('color:#999')
         self.btn_sel_reject = QPushButton('Reject selected')
         self.btn_sel_keep = QPushButton('Keep selected')
@@ -515,6 +578,12 @@ class MainWindow(QMainWindow):
         bv.setContentsMargins(0, 0, 0, 0)
         bv.addLayout(th)
         bv.addWidget(self.timeline, 1)
+        self.tl_scroll = QScrollBar(Qt.Horizontal)     # shown while the timeline is zoomed in
+        self.tl_scroll.setFocusPolicy(Qt.NoFocus)
+        self.tl_scroll.hide()
+        self.tl_scroll.valueChanged.connect(lambda v: self.timeline.set_start(v / 10))
+        self.timeline.view_changed.connect(self._timeline_view)
+        bv.addWidget(self.tl_scroll)
         vsplit = QSplitter(Qt.Vertical)
         vsplit.addWidget(split)
         vsplit.addWidget(bottom)
@@ -534,6 +603,8 @@ class MainWindow(QMainWindow):
         self.lbl_status = QLabel('')
         self.lbl_status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # long text never widens the window
         self.lbl_counts = QLabel('')
+        self.lbl_counts.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.lbl_counts.customContextMenuRequested.connect(self._counts_menu)
         self.lbl_watch = QLabel('')          # watch spinner / countdown
         self.lbl_watch.hide()
         self.statusBar().addWidget(self.lbl_status, 1)
@@ -650,7 +721,7 @@ class MainWindow(QMainWindow):
         d = os.path.abspath(d)
         if os.path.commonpath([d, self.store.root]) == self.store.root:
             QMessageBox.warning(self, APP, 'The reject folder must be outside the project folder, '
-                                'otherwise WBPP would pick the rejects up again.')
+                                'otherwise your stacking software would pick the rejects up again.')
             return
         self.store.reject_dir = self.store.config['reject_dir'] = d
         self.store.save('config')
@@ -974,10 +1045,27 @@ class MainWindow(QMainWindow):
 
     def _timeline_selected(self, names):
         on = bool(names)
-        self.lbl_sel.setText(f'{len(names)} frame(s) selected:' if on else
-                             'Drag across the chart to select a range of frames')
+        self.lbl_sel.setText(f'{len(names)} frame(s) selected (highlighted in the list):' if on else TL_HINT)
         for b in (self.btn_sel_reject, self.btn_sel_keep, self.btn_sel_clear):
             b.setVisible(on)
+        self.model.set_highlight(names)
+        if on:   # bring the first selected frame that this tab shows into view
+            for r in range(self.proxy.rowCount()):
+                if self.model.frames[self.proxy.mapToSource(self.proxy.index(r, 0)).row()]['name'] in names:
+                    self.table.scrollTo(self.proxy.index(r, 0), QAbstractItemView.PositionAtCenter)
+                    break
+
+    def _timeline_view(self, v0, vn, n):
+        """Keep the scroll bar under the timeline in step with its zoom (units of 0.1 frame)."""
+        zoomed = vn < n
+        self.tl_scroll.setVisible(zoomed)
+        if zoomed:
+            self.tl_scroll.blockSignals(True)
+            self.tl_scroll.setRange(0, int(round((n - vn) * 10)))
+            self.tl_scroll.setPageStep(max(1, int(round(vn * 10))))
+            self.tl_scroll.setSingleStep(10)
+            self.tl_scroll.setValue(int(round(v0 * 10)))
+            self.tl_scroll.blockSignals(False)
 
     def _set_decision(self, f, want_reject):
         """Record a manual choice; matching what stage 1 decided removes the override."""
@@ -1012,24 +1100,94 @@ class MainWindow(QMainWindow):
             self.show_frame(cur)
 
     def _update_counts(self):
-        if self.store:
-            k = len(self.store.decisions)
-            self.tabs.setTabText(len(VIEWS) - 1, f'My choices ({k})' if k else 'My choices')
+        if self.store:   # tab counts follow the group selection, like the table itself
+            g = self.proxy.group
+            fs = [f for f in self.frames if not g or f['group'] == g]
+            for i, (key, label) in enumerate(VIEWS):
+                self.tabs.setTabText(i, f'{label} ({sum(in_view(key, f, self.store) for f in fs)})')
         n = len(self.frames)
         nrej = sum(self.store.is_rejected(f) for f in self.frames) if self.store else 0
+        mine = sum(self.store.decisions.get(f['name']) == 'reject' for f in self.frames) if self.store else 0
         nsus = sum(f['tier'] == 'suspect' and not self.store.is_rejected(f) for f in self.frames)
         integ = ''
         if self.store and self.frames:
             it = integration_by_filter(self.store, self.frames)
             t = it['total']
-            integ = f'kept {fmt_duration(t["ok"] + t["suspect"])} · '
+            integ = f'kept {n - nrej} ({fmt_duration(t["ok"] + t["suspect"])}) · '
             rows = ''.join(f'<tr><td>{k}</td>' + ''.join(f'<td align=right>&nbsp;{fmt_duration(v)}</td>' for v in (
                 r['ok'], r['suspect'], r['reject'], r['ok'] + r['suspect'])) + '</tr>' for k, r in it.items())
             self.lbl_counts.setToolTip('<b>Integration time</b> (kept = ok + suspect, what stays in the project)'
                                        '<table><tr><th></th><th>&nbsp;ok</th><th>&nbsp;suspect</th>'
-                                       f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>')
-        self.lbl_counts.setText(f'  {n} frames · {nrej} reject · {nsus} suspect · {n - nrej - nsus} ok · '
+                                       f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>'
+                                       '<br><i>Right-click for the per-filter breakdown</i>')
+        scope = '' if not self.proxy.group else 'project: '
+        yours = f' ({mine} by you)' if mine else ''
+        self.lbl_counts.setText(f'  {scope}{n} frames · {nrej} reject{yours} · {nsus} suspect · {n - nrej - nsus} ok · '
                                 f'{integ}showing {self.proxy.rowCount()} · {self._scan_time_text()}  ')
+
+    def _counts_menu(self, pos):
+        if not (self.store and self.frames):
+            return
+        menu = QMenu(self)
+        menu.addAction('Integration time by filter…', self.show_integration)
+        menu.addAction('Cull summary…', self.show_flow)
+        menu.exec(self.lbl_counts.mapToGlobal(pos))
+
+    def show_flow(self):
+        if self.store and self.frames:
+            sankey.show(self, self.store, self.frames)
+
+    def show_integration(self):
+        """Per-filter breakdown of the whole project: how much kept time each filter has, and its share."""
+        it = integration_by_filter(self.store, self.frames)
+        nframes = {}
+        for f in self.frames:
+            if not self.store.is_rejected(f):
+                k = f['metrics'].get('filter') or '?'
+                nframes[k] = nframes.get(k, 0) + 1
+        nframes['total'] = sum(nframes.values())
+        total_kept = it['total']['ok'] + it['total']['suspect']
+        cols = ['Filter', 'Kept frames', 'Kept time', 'Share', 'OK', 'Suspect', 'Rejected']
+        rows = []
+        for k, r in it.items():
+            kept = r['ok'] + r['suspect']
+            share = f'{100 * kept / total_kept:.0f}%' if total_kept else '-'
+            rows.append([k, str(nframes.get(k, 0)), fmt_duration(kept), share, fmt_duration(r['ok']),
+                         fmt_duration(r['suspect']), fmt_duration(r['reject'])])
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle('Integration time by filter')
+        t = QTableWidget(len(rows), len(cols))
+        t.setHorizontalHeaderLabels(cols)
+        t.verticalHeader().hide()
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for i, row in enumerate(rows):
+            for c, v in enumerate(row):
+                item = QTableWidgetItem(v)
+                if c:
+                    item.setTextAlignment(int(Qt.AlignRight | Qt.AlignVCenter))
+                if row[0] == 'total':
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                t.setItem(i, c, item)
+        t.resizeColumnsToContents()
+        t.horizontalHeader().setStretchLastSection(True)
+        note = QLabel('Kept = OK + suspect frames you did not reject: what stays in the project to be stacked. '
+                      'Share = this filter\'s part of the total kept time. Whole project, all groups.')
+        note.setWordWrap(True)
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        copy = btns.addButton('Copy', QDialogButtonBox.ActionRole)
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(
+            '\n'.join('\t'.join(r) for r in [cols] + rows)))
+        btns.rejected.connect(dlg.reject)
+        lay = QVBoxLayout(dlg)
+        lay.addWidget(t)
+        lay.addWidget(note)
+        lay.addWidget(btns)
+        w = sum(t.columnWidth(c) for c in range(len(cols))) + 40
+        dlg.resize(max(w, 520), t.verticalHeader().defaultSectionSize() * (len(rows) + 1) + 140)
+        dlg.exec()
 
     def _scan_time_text(self):
         """Elapsed time while scanning; otherwise the last completed scan of this project."""
@@ -1053,6 +1211,7 @@ class MainWindow(QMainWindow):
             src = self.proxy.mapToSource(self.proxy.index(r, 0)).row()
             if self.model.frames[src]['name'] == name:
                 self.table.setCurrentIndex(self.proxy.index(r, 0))
+                self.table.scrollTo(self.proxy.index(r, 0), QAbstractItemView.PositionAtCenter)
                 return
 
     def _row_changed(self, cur, _prev):
@@ -1256,6 +1415,42 @@ class MainWindow(QMainWindow):
         self.proxy.set_view(VIEWS[i][0])
         self.btn_clear_mine.setVisible(VIEWS[i][0] == 'mine')
         self._update_counts()
+
+    def _place_hash(self):
+        try:
+            self.lbl_hash.setGeometry(0, 0, self.table.verticalHeader().width(),
+                                      self.table.horizontalHeader().height())
+        except RuntimeError:     # window closing: the header is already gone
+            pass
+
+    def _view_menu(self, pos):
+        """Right-click on the picture: reject / keep the frame selected in the list."""
+        f = self._current_frame()
+        if not f or not self.store:
+            return
+        m = f['metrics']
+        rej = self.store.is_rejected(f)
+        menu = QMenu(self)
+        title = menu.addAction(f'{m.get("date", "")[5:16].replace("T", " ")}  {m.get("filter", "")}  ·  '
+                               f'{self.model.status(f)}')
+        title.setEnabled(False)
+        if self.btn_compare.isChecked():
+            note = menu.addAction('(acts on the frame in the list, not the reference shown)')
+            note.setEnabled(False)
+        menu.addSeparator()
+        a_rej = menu.addAction('Reject this frame  (X)')
+        a_keep = menu.addAction('Keep this frame  (X)')
+        a_rej.setEnabled(not rej)
+        a_keep.setEnabled(rej)
+        a_undo = menu.addAction('Undo my choice  (U)')
+        a_undo.setEnabled(f['name'] in self.store.decisions)
+        chosen = menu.exec(self.view.viewport().mapToGlobal(pos))
+        if chosen in (a_rej, a_keep):
+            self._set_decision(f, chosen is a_rej)
+            self.store.save('decisions')
+            self._decisions_changed()
+        elif chosen is a_undo:
+            self.undo_current()
 
     def undo_current(self):
         """U: forget the manual choice for this frame (back to the automatic result)."""

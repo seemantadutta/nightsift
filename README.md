@@ -36,7 +36,15 @@ On Windows, use `pythonw.exe -m nightsift.app` for a shortcut without a console 
 
 Tick **Watch for new frames** to have NightSift check the project regularly (every 30 s by default; adjustable next to the checkbox) and measure new subs as they arrive (from NINA, or synced from a remote observatory with Syncthing or similar). The setting is remembered per project.
 
-The status bar shows the total integration time kept (ok + suspect frames); hover over it for a per-filter table of ok / suspect / reject / kept time. The command line prints the same table after `scan` and after a blink session.
+The status bar shows the total integration time kept (ok + suspect frames); hover over it for a per-filter table of ok / suspect / reject / kept time, or right-click it for a window with each filter's kept frames, kept time and share of the total (with a Copy button). The command line prints the same table after `scan` and after a blink session.
+
+The frame tabs (All, Flagged, Suspect, OK, Kept, Rejected, My choices) show how many frames each holds; **OK** is the frames with no problem found, **Kept** is OK plus the suspects you did not reject. The **Severity** column puts every check on one scale (0 % = just past the suspect limit, 100 % = at the reject limit), so sorting the Suspect tab by it brings the worst suspects to the top. OK + Suspect + Rejected always adds up to All; a suspect you reject moves to Rejected.
+
+**Cull summary…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder you stack or the reject folder. Bands can be sized by integration time or frame count.
+
+Right-click the picture to reject or keep the frame selected in the list (same as X), or undo your choice. The **#** column numbers the rows as they are shown (1, 2, 3… in any sort order).
+
+The **timeline** shows one metric for every frame of the selected group (or all groups). Its x axis is the frames in capture order, evenly spaced, with all nights one after another: a vertical line and the night's date start each night, and the hour labels are local clock time from the FITS header. Gaps in time (clouds, meridian flip) are not drawn as gaps. Mouse wheel zooms around the cursor, right-drag or Shift+wheel pans (a scroll bar appears while zoomed in), double-click shows everything again. Click a dot to jump to that frame in the list; drag across the chart to select a range, which is highlighted in the list and can be rejected or kept in one go.
 
 **Command line:**
 
@@ -69,7 +77,10 @@ Frames are compared only with frames of the **same night + filter + exposure**. 
 | Weight = (SNR / group median)² | < 10 % | < 40 % | Clouds, haze, bright sky, blur |
 | FWHM / group median | > 2.0× | > 1.5× | Defocus, donut stars |
 | HFR / group median | > 1.8× | > 1.3× | Bloated halos, soft seeing |
-| Eccentricity (must also exceed the group's typical value by 0.15 / 0.08) | > 0.70 | > 0.55 | Trailing |
+| Eccentricity (must also exceed the group's typical value by 0.15 / 0.08) | > 0.70 | > 0.55 | Elongated stars (wind, slight trailing) |
+| Trail: light of the typical star outside its round shape (frame alone, not vs the group) | > 2.0 % | > 0.5 % | Guiding / tracking failures: hooks, zigzags, streaks |
+
+The trail check stacks the brightest stars of a frame into one composite star: every star of a trailed frame carries the same smear, so it shows up clearly even when each star's own measurement misses it. It is absolute rather than relative to the night, because a night can be mostly trailed.
 
 The strictness slider scales these limits. The defaults were tuned so that every frame rejected by hand in two real datasets is flagged at strictness 1.0.
 

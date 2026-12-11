@@ -8,7 +8,7 @@ import numpy as np
 
 from .fitsio import read_header
 from .metrics import analyze_file
-from .scoring import evaluate, group_key
+from .scoring import _limits, evaluate, group_key, severity
 
 DEFAULT_WORKERS = 6
 _CALIB_WORDS = ('DARK', 'FLAT', 'BIAS')
@@ -137,11 +137,14 @@ def build_frames(store, strictness, paths=None):
     with store.lock:
         ms = [m for n, m in store.metrics.items() if n in paths]
     result, stats = evaluate(ms, strictness)
+    limits = _limits(strictness)
     frames = []
     for m in ms:
         n = os.path.basename(m['file'])
         tier, reasons = result[n]
-        frames.append(dict(name=n, path=paths[n], metrics=m, group=group_key(m), tier=tier, reasons=reasons))
+        g = group_key(m)
+        frames.append(dict(name=n, path=paths[n], metrics=m, group=g, tier=tier, reasons=reasons,
+                           severity=severity(m, stats[g], limits)))
     frames.sort(key=lambda f: (f['group'], f['metrics'].get('date', ''), f['name']))
     return frames, stats
 

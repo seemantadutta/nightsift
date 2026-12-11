@@ -5,6 +5,11 @@ OIII blue) and ringed by status (red = reject, yellow = suspect).
 Dashed lines show the reject / suspect limits at the current strictness; the bad side of each
 line is shaded, so good frames are always the dots in the unshaded area.
 Click a dot to jump to that frame; drag across a range to select several frames.
+
+X axis: frames in capture order, evenly spaced, all nights one after another (a vertical line and
+the night's date start each night; hour labels are the local clock time from the FITS header).
+Gaps in time (clouds, meridian flip, refocus) are not drawn as gaps.
+Mouse wheel zooms around the cursor, Shift+wheel or right-drag pans, double-click shows everything.
 """
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
@@ -20,6 +25,11 @@ FILTER_COLORS = {'L': QColor(225, 225, 225), 'R': QColor(235, 80, 70), 'G': QCol
                  'OIII': _OIII, 'O': _OIII, 'O3': _OIII}
 RING = {'reject': QColor(255, 40, 40), 'suspect': QColor(255, 200, 0)}
 
+def _num(v):
+    """Cached metrics store nan as null (JSON): treat None as nan."""
+    return np.nan if v is None else v
+
+
 # name -> (label, value getter, limits getter(limits_pair) -> (reject, suspect) or None, lower_is_bad, fmt)
 METRICS = {
     'weight': ('Weight', lambda f: f['weight'] * 100, lambda L: (L[0]['weight'] * 100, L[1]['weight'] * 100),
@@ -34,11 +44,13 @@ METRICS = {
     'stars': ('Stars % of group', lambda f: f['r_stars'] * 100, None, True, '{:.0f}%'),
     'ecc': ('Eccentricity', lambda f: f['metrics'].get('ecc', np.nan), lambda L: (L[0]['ecc'], L[1]['ecc']),
             False, '{:.2f}'),
+    'trail': ('Trail (guiding)', lambda f: _num(f['metrics'].get('trail')) * 100,
+              lambda L: (L[0]['trail'] * 100, L[1]['trail'] * 100), False, '{:.1f}%'),
 }
 
 
 # upper display limit per metric: the few frames above it are pinned to the top edge (▲)
-CAPS = {'weight': 150.0}
+CAPS = {'weight': 150.0, 'trail': 15.0}
 
 
 def filter_color(name):
@@ -48,8 +60,10 @@ def filter_color(name):
 class Timeline(QWidget):
     frame_clicked = Signal(str)
     selection_changed = Signal(list)
+    view_changed = Signal(float, float, int)   # first visible frame, frames visible, total frames
 
-    ML, MR, MT, MB = 56, 12, 10, 30   # margins
+    ML, MR, MT, MB = 56, 12, 10, 34   # margins
+    MIN_VISIBLE = 8                   # deepest zoom: this many frames across the chart
 
     def __init__(self):
         super().__init__()
@@ -59,13 +73,20 @@ class Timeline(QWidget):
         self.selected = set()
         self._pts = []            # (x, y, frame) in widget coords
         self._drag = None         # (x0, x1) during drag
+        self._pan = None          # (mouse x, v0) during a right-drag pan
+        self.v0, self.vn = 0.0, 0.0   # visible window in frame-index units (vn 0 = everything)
 
     def set_data(self, frames, status, limits, current=None):
         """frames: dicts with metrics + r_* + weight; status: name -> 'reject'|'suspect'|'ok'."""
+        old_n = len(self.frames)
         self.frames = sorted(frames, key=lambda f: f['metrics'].get('date', ''))
         self.status, self.limits, self.current = status, limits, current
         names = {f['name'] for f in self.frames}
         self.selected &= names
+        if len(self.frames) != old_n:        # other group / new frames: keep the zoom, but stay in range
+            if self.vn >= old_n:
+                self.vn = 0.0
+        self._clamp_view()
         self.update()
 
     def set_metric(self, key):
@@ -74,7 +95,62 @@ class Timeline(QWidget):
 
     def set_current(self, name):
         self.current = name
+        i = next((k for k, f in enumerate(self.frames) if f['name'] == name), None)
+        if i is not None and self.vn and not (self.v0 <= i < self.v0 + self.vn):   # follow the blink
+            self.v0 = i + 0.5 - self.vn / 2
+            self._clamp_view()
         self.update()
+
+    # -- zoom / pan ---------------------------------------------------------------------------
+    def _window(self):
+        n = len(self.frames)
+        return (0.0, float(max(n, 1))) if not self.vn or self.vn >= n else (self.v0, self.vn)
+
+    def _clamp_view(self):
+        n = len(self.frames)
+        if not self.vn or self.vn >= n:
+            self.v0, self.vn = 0.0, 0.0
+        else:
+            self.vn = max(self.vn, float(min(self.MIN_VISIBLE, n)))
+            self.v0 = min(max(self.v0, 0.0), n - self.vn)
+        v0, vn = self._window()
+        self.view_changed.emit(v0, vn, n)
+
+    def set_start(self, v0):
+        """First visible frame (from the scroll bar)."""
+        if self.vn:
+            self.v0 = float(v0)
+            self._clamp_view()
+            self.update()
+
+    def reset_zoom(self):
+        self.v0, self.vn = 0.0, 0.0
+        self._clamp_view()
+        self.update()
+
+    def wheelEvent(self, e):
+        n = len(self.frames)
+        if not n:
+            return
+        r = self._plot_rect()
+        v0, vn = self._window()
+        dy, dx = e.angleDelta().y() / 120, e.angleDelta().x() / 120
+        if dx or e.modifiers() & Qt.ShiftModifier:          # pan
+            steps = dx or dy
+            if self.vn:
+                self.v0 -= steps * vn * 0.15
+        elif dy:                                            # zoom around the frame under the cursor
+            at = v0 + (e.position().x() - r.left()) / r.width() * vn
+            nv = min(max(vn * 0.8 ** dy, float(min(self.MIN_VISIBLE, n))), float(n))
+            self.vn = nv if nv < n else 0.0
+            self.v0 = at - (e.position().x() - r.left()) / r.width() * nv
+        self._clamp_view()
+        self.update()
+        e.accept()
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.reset_zoom()
 
     def clear_selection(self):
         self.selected.clear()
@@ -119,28 +195,43 @@ class Timeline(QWidget):
         lims = lim_fn(self.limits) if (lim_fn and self.limits) else None
         y0, y1 = self._y_range(vals, lims)
         n = len(self.frames)
-        xs = r.left() + (np.arange(n) + 0.5) * r.width() / n
+        v0, vn = self._window()
+        step = r.width() / vn
+        xs = r.left() + (np.arange(n) + 0.5 - v0) * step
+        visible = (xs >= r.left() - step / 2) & (xs <= r.right() + step / 2)
 
         def ymap(v):
             return r.bottom() - (np.clip(v, y0, y1) - y0) / (y1 - y0) * r.height()
 
-        # night separators + labels, hour ticks
+        # night separators + labels, hour ticks (only what is inside the visible window)
         p.setPen(QPen(QColor(70, 70, 76), 1))
         nights = [night_of(f['metrics']) for f in self.frames]
         last_hour, last_x = None, -1e9
+        first = int(np.argmax(visible)) if visible.any() else 0
+        label_x = []
         for i, f in enumerate(self.frames):
+            if not visible[i]:
+                continue
             if i == 0 or nights[i] != nights[i - 1]:
-                x = xs[i] - r.width() / n / 2
+                x = xs[i] - step / 2
                 p.setPen(QPen(QColor(110, 110, 120), 1))
                 p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
                 p.setPen(QColor(160, 160, 170))
                 p.drawText(QPointF(x + 4, r.top() + 12), nights[i])
+                label_x.append(x)
                 last_hour = None
             hour = f['metrics'].get('date', '')[11:13]
-            if hour and hour != last_hour and xs[i] - last_x > 34:    # label each new hour if there is room
+            if hour and hour != last_hour and xs[i] - last_x > 34 and r.left() + 8 <= xs[i] <= r.right() - 8:
                 p.setPen(QColor(120, 120, 128))
-                p.drawText(QPointF(xs[i] - 10, r.bottom() + 16), f'{hour}h')
+                p.drawText(QPointF(xs[i] - 10, r.bottom() + 16), f'{hour}h')     # label each new hour
                 last_hour, last_x = hour, xs[i]
+        if visible.any() and first > 0 and nights[first] == nights[first - 1]:
+            if not label_x or label_x[0] - r.left() > 90:    # zoomed into a night: name it at the left edge
+                p.setPen(QColor(160, 160, 170))
+                p.drawText(QPointF(r.left() + 4, r.top() + 12), f'◂ {nights[first]}')
+        p.setPen(QColor(100, 100, 108))
+        cap = 'frames in capture order · local time' + (f' · {int(round(vn))} of {n} shown' if vn < n else '')
+        p.drawText(QRectF(r.left(), r.bottom() + 17, r.width(), 13), Qt.AlignRight | Qt.AlignVCenter, cap)
 
         # axes + y labels
         p.setPen(QPen(QColor(90, 90, 96), 1))
@@ -171,6 +262,7 @@ class Timeline(QWidget):
                 p.setPen(pen)
                 p.drawLine(QPointF(r.left(), ymap(v)), QPointF(r.right(), ymap(v)))
 
+        p.setClipRect(r.adjusted(-8, -8, 8, 8))     # zoomed in: dots outside the window are cut off
         # selection band
         if self._drag:
             a, b = sorted(self._drag)
@@ -183,8 +275,10 @@ class Timeline(QWidget):
 
         # points
         self._pts = []
-        rad = 4.0 if n < 300 else 3.0
+        rad = 4.0 if vn < 300 else 3.0
         for i, f in enumerate(self.frames):
+            if not visible[i]:
+                continue
             v = vals[i]
             off_chart = not np.isfinite(v)
             above = np.isfinite(v) and v > y1          # beyond the display cap
@@ -220,8 +314,17 @@ class Timeline(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._drag = (e.position().x(), e.position().x())
+        elif e.button() == Qt.RightButton and self.vn:
+            self._pan = (e.position().x(), self.v0)
+            self.setCursor(Qt.ClosedHandCursor)
 
     def mouseMoveEvent(self, e):
+        if self._pan:
+            x0, v0 = self._pan
+            self.v0 = v0 - (e.position().x() - x0) / self._plot_rect().width() * self.vn
+            self._clamp_view()
+            self.update()
+            return
         if self._drag:
             self._drag = (self._drag[0], e.position().x())
             self.update()
@@ -239,6 +342,10 @@ class Timeline(QWidget):
             QToolTip.hideText()
 
     def mouseReleaseEvent(self, e):
+        if self._pan and e.button() == Qt.RightButton:
+            self._pan = None
+            self.unsetCursor()
+            return
         if not self._drag:
             return
         a, b = sorted(self._drag)

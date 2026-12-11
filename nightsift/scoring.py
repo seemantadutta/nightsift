@@ -15,6 +15,9 @@ Checks (each relative to the group's median frame):
   HFR    - half-flux radius. Catches bloated halos (seeing, soft focus) with a normal core.
   ecc    - eccentricity: above an absolute limit AND clearly above the group's typical value.
            Trailing: guiding failure, wind, cable snag.
+  trail  - shape shared by all stars (median composite) that sticks out of a round profile: hooks,
+           zigzags and streaks from guiding / tracking failures, which ecc on small cutouts misses.
+           Absolute limit, so it works when most of a night is trailed.
 
 Tuned on 949 manually culled frames (6 nights LRGB): every manual reject is flagged; the
 extra auto-rejects were verified by eye (donut stars, twilight, very low weight).
@@ -28,6 +31,8 @@ WEIGHT_BELOW = (0.10, 0.40)   # (SNR / median)^2
 FWHM_RATIO_ABOVE = (2.00, 1.50)
 HFR_RATIO_ABOVE = (1.80, 1.30)
 ECC_ABOVE = (0.70, 0.55)      # PixInsight scale; 0.70 ~ a/b 1.4, 0.55 ~ a/b 1.2
+TRAIL_ABOVE = (0.020, 0.005)  # share of the composite star's light outside its round profile. ABSOLUTE, not
+                              # vs the group: a night can be mostly trailed (then its median is trailed too)
 MIN_GROUP = 8                 # fewer frames than this in a night + filter: its typical values are not
                               # settled yet (e.g. early in a session), so its flags are provisional
 ECC_MARGIN = (0.15, 0.08)     # ...and must also exceed the group's typical ecc by this much, so a rig's
@@ -64,7 +69,7 @@ def _limits(strictness):
     s = max(strictness, 1e-3)
     r = lambda v: v ** (1 / s)   # pulls ratios toward 1.0 as strictness rises
     return [dict(weight=r(WEIGHT_BELOW[t]), fwhm=r(FWHM_RATIO_ABOVE[t]), hfr=r(HFR_RATIO_ABOVE[t]),
-                 ecc=_ecc_scaled(ECC_ABOVE[t], s)) for t in (0, 1)]
+                 ecc=_ecc_scaled(ECC_ABOVE[t], s), trail=TRAIL_ABOVE[t] / s) for t in (0, 1)]
 
 
 def _cause(rs, rb):
@@ -99,9 +104,43 @@ def classify(m, med, limits):
             r.append(f'HFR {rh:.0%}')
         if np.isfinite(ecc) and ecc > ecc_lim:
             r.append(f'ecc {ecc:.2f}')
+        trail = m.get('trail', np.nan)
+        if trail is not None and np.isfinite(trail) and trail > lim['trail']:
+            r.append(f'trail {trail:.1%} (guiding?)')
         if r:
             return tier, r
     return 'ok', []
+
+
+def severity(m, med, limits):
+    """How bad a frame is on one common scale: 0 = exactly at the suspect limit, 1 = exactly at the
+    reject limit (negative: inside the OK zone). Each check is placed between its own two limits (in
+    log space for the ratios) and the worst check counts, so a weight suspect and an FWHM suspect can
+    be ranked against each other. inf for a frame without stars, nan if nothing could be measured."""
+    if not m.get('nstars') or not np.isfinite(m.get('hfr', np.nan)):
+        return float('inf')
+    rej, sus = limits
+    vals = []
+
+    def ratio(v, r, s):     # v at s -> 0, v at r -> 1
+        if np.isfinite(v) and v > 0:
+            vals.append((np.log(v) - np.log(s)) / (np.log(r) - np.log(s)))
+
+    if np.isfinite(m.get('snr', np.nan)) and med.get('snr'):
+        ratio((m['snr'] / med['snr']) ** 2, rej['weight'], sus['weight'])
+    if np.isfinite(m.get('fwhm', np.nan)) and med.get('fwhm'):
+        ratio(m['fwhm'] / med['fwhm'], rej['fwhm'], sus['fwhm'])
+    if med.get('hfr'):
+        ratio(m['hfr'] / med['hfr'], rej['hfr'], sus['hfr'])
+    ecc, med_ecc = m.get('ecc', np.nan), med.get('ecc', np.nan)
+    if np.isfinite(ecc):
+        lo, hi = ((max(sus['ecc'], med_ecc + ECC_MARGIN[1]), max(rej['ecc'], med_ecc + ECC_MARGIN[0]))
+                  if np.isfinite(med_ecc) else (sus['ecc'], rej['ecc']))
+        vals.append((ecc - lo) / (hi - lo))
+    trail = m.get('trail', np.nan)
+    if trail is not None and np.isfinite(trail):
+        vals.append(min((trail - sus['trail']) / (rej['trail'] - sus['trail']), 5.0))   # long trails: capped
+    return float(max(vals)) if vals else float('nan')
 
 
 def evaluate(ms, strictness=1.0):
