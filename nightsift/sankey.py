@@ -62,7 +62,7 @@ def flows(store, frames):
         if rej:
             dest = ('reject folder', 'out') if moved else ('rejected, still in project (Move rejects…)', 'move')
         else:
-            dest = ('kept, in reject folder (Restore…)', 'restore') if moved else ('project folder (stacked)', 'wbpp')
+            dest = ('kept, in reject folder (Restore…)', 'restore') if moved else ('Project Folder (Ready for stacking)', 'wbpp')
         nodes[(0, flt)] = filter_color(flt)
         nodes[(1, verdict[0])] = OUTCOME_COLORS[verdict[1]]
         nodes[(2, dest[0])] = DEST_COLORS[dest[1]]
@@ -98,7 +98,7 @@ class SankeyView(QWidget):
             rank = {'ok': 0, 'suspect, kept': 1, 'kept by you (was reject)': 2, 'rejected by you': 4}
             return sorted(names, key=lambda n: (rank.get(n, 3), -totals[(col, n)]))
         if col == 2:
-            rank = {'project folder (stacked)': 0, 'kept, in reject folder (Restore…)': 1}
+            rank = {'Project Folder (Ready for stacking)': 0, 'kept, in reject folder (Restore…)': 1}
             return sorted(names, key=lambda n: rank.get(n, 2))
 
     def paintEvent(self, _ev):
@@ -115,7 +115,7 @@ class SankeyView(QWidget):
         if not totals:
             return
         W, H = self.width(), self.height()
-        top, bottom, left, right = 34, 14, 20, 300
+        top, bottom, left, right = 34, 14, 20, 330
         nodew, gap = 14, 12
         ncol = 3
         colx = [left + i * (W - left - right - nodew) / (ncol - 1) for i in range(ncol)]
