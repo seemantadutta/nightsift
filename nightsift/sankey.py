@@ -1,6 +1,6 @@
 """'Cull summary' dialog: a Sankey diagram of how every frame flows from the project, through its
-filter and NightSift's verdict (or yours), to where it ends up: the project folder WBPP will
-stack, or the reject folder. Pure drawing from in-memory frames: no disk I/O."""
+filter and NightSift's verdict (or yours), to where it ends up: the project folder that gets
+stacked, or the reject folder. Pure drawing from in-memory frames: no disk I/O."""
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
@@ -58,7 +58,7 @@ def flows(store, frames):
         if rej:
             dest = ('reject folder', 'out') if moved else ('rejected, still in project (Move rejects…)', 'move')
         else:
-            dest = ('kept, in reject folder (Restore…)', 'restore') if moved else ('WBPP: project folder', 'wbpp')
+            dest = ('kept, in reject folder (Restore…)', 'restore') if moved else ('project folder (stacked)', 'wbpp')
         nodes[(0, flt)] = filter_color(flt)
         nodes[(1, verdict[0])] = OUTCOME_COLORS[verdict[1]]
         nodes[(2, dest[0])] = DEST_COLORS[dest[1]]
@@ -94,7 +94,7 @@ class SankeyView(QWidget):
             rank = {'ok': 0, 'suspect, kept': 1, 'kept by you (was reject)': 2, 'rejected by you': 4}
             return sorted(names, key=lambda n: (rank.get(n, 3), -totals[(col, n)]))
         if col == 2:
-            rank = {'WBPP: project folder': 0, 'kept, in reject folder (Restore…)': 1}
+            rank = {'project folder (stacked)': 0, 'kept, in reject folder (Restore…)': 1}
             return sorted(names, key=lambda n: rank.get(n, 2))
 
     def paintEvent(self, _ev):
@@ -192,8 +192,8 @@ def show(parent, store, frames):
     kept = [f for f in frames if not store.is_rejected(f)]
     t = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in kept))
     total = fmt_duration(sum(f['metrics'].get('exptime') or 0 for f in frames))
-    note = QLabel(f'Project: {len(frames)} frames ({total}). WBPP will stack <b>{len(kept)}</b> of them '
-                  f'(<b>{t}</b>) once the rejects are moved out. Hover over a band for its numbers. '
+    note = QLabel(f'Project: {len(frames)} frames ({total}). <b>{len(kept)}</b> of them (<b>{t}</b>) stay in the '
+                  'project for stacking once the rejects are moved out. Hover over a band for its numbers. '
                   'Whole project, all groups.')
     note.setWordWrap(True)
     btns = QDialogButtonBox(QDialogButtonBox.Close)

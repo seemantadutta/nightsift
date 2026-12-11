@@ -380,7 +380,7 @@ class MainWindow(QMainWindow):
         r2.addSpacing(20)
         self.btn_flow = QPushButton('Cull summary…')
         self.btn_flow.setToolTip('Diagram of where every frame ends up: by filter and verdict, into the project '
-                                 'folder WBPP stacks or the reject folder')
+                                 'folder you stack or the reject folder')
         self.btn_flow.clicked.connect(self.show_flow)
         r2.addWidget(self.btn_flow)
         self.btn_move = QPushButton('Move rejects…')
@@ -721,7 +721,7 @@ class MainWindow(QMainWindow):
         d = os.path.abspath(d)
         if os.path.commonpath([d, self.store.root]) == self.store.root:
             QMessageBox.warning(self, APP, 'The reject folder must be outside the project folder, '
-                                'otherwise WBPP would pick the rejects up again.')
+                                'otherwise your stacking software would pick the rejects up again.')
             return
         self.store.reject_dir = self.store.config['reject_dir'] = d
         self.store.save('config')
@@ -1173,7 +1173,7 @@ class MainWindow(QMainWindow):
                 t.setItem(i, c, item)
         t.resizeColumnsToContents()
         t.horizontalHeader().setStretchLastSection(True)
-        note = QLabel('Kept = OK + suspect frames you did not reject: what WBPP will integrate. '
+        note = QLabel('Kept = OK + suspect frames you did not reject: what stays in the project to be stacked. '
                       'Share = this filter\'s part of the total kept time. Whole project, all groups.')
         note.setWordWrap(True)
         btns = QDialogButtonBox(QDialogButtonBox.Close)
