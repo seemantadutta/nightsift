@@ -109,6 +109,13 @@ Rejected frames go outside the project, to `<project>_rejected/<night folder>/`,
 | A | Autostretch |
 | F / 1 | Fit / 1:1 zoom |
 | + / − | Zoom |
+| Ctrl+O | Open project |
+| F5 / Ctrl+F5 | Scan / Rescan all |
+| Ctrl+M | Move rejects |
+| F1 | List of shortcuts |
+| Ctrl+Q | Exit |
+
+The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page and About.
 
 ## License
 
