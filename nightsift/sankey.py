@@ -1,4 +1,4 @@
-"""'Frame flow' dialog: a Sankey diagram of how every frame flows from the project, through its
+"""'Cull summary' dialog: a Sankey diagram of how every frame flows from the project, through its
 filter and NightSift's verdict (or yours), to where it ends up: the project folder WBPP will
 stack, or the reject folder. Pure drawing from in-memory frames: no disk I/O."""
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -179,7 +179,7 @@ class SankeyView(QWidget):
 
 def show(parent, store, frames):
     dlg = QDialog(parent)
-    dlg.setWindowTitle('Frame flow: where every frame ends up')
+    dlg.setWindowTitle('Cull summary: where every frame ends up')
     view = SankeyView(store, frames)
     chk = QCheckBox('Size by integration time (otherwise by frame count)')
     chk.setChecked(True)

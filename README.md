@@ -40,7 +40,7 @@ The status bar shows the total integration time kept (ok + suspect frames); hove
 
 The frame tabs (All, Flagged, Suspect, OK, Kept, Rejected, My choices) show how many frames each holds; **OK** is the frames with no problem found, **Kept** is OK plus the suspects you did not reject. The **Severity** column puts every check on one scale (0 % = just past the suspect limit, 100 % = at the reject limit), so sorting the Suspect tab by it brings the worst suspects to the top. OK + Suspect + Rejected always adds up to All; a suspect you reject moves to Rejected.
 
-**Frame flow…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder WBPP stacks or the reject folder. Bands can be sized by integration time or frame count.
+**Cull summary…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder WBPP stacks or the reject folder. Bands can be sized by integration time or frame count.
 
 Right-click the picture to reject or keep the frame selected in the list (same as X), or undo your choice. The **#** column numbers the rows as they are shown (1, 2, 3… in any sort order).
 

@@ -378,7 +378,7 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.chk_watch)
         r2.addWidget(self.spin_watch)
         r2.addSpacing(20)
-        self.btn_flow = QPushButton('Frame flow…')
+        self.btn_flow = QPushButton('Cull summary…')
         self.btn_flow.setToolTip('Diagram of where every frame ends up: by filter and verdict, into the project '
                                  'folder WBPP stacks or the reject folder')
         self.btn_flow.clicked.connect(self.show_flow)
@@ -1130,7 +1130,7 @@ class MainWindow(QMainWindow):
             return
         menu = QMenu(self)
         menu.addAction('Integration time by filter…', self.show_integration)
-        menu.addAction('Frame flow…', self.show_flow)
+        menu.addAction('Cull summary…', self.show_flow)
         menu.exec(self.lbl_counts.mapToGlobal(pos))
 
     def show_flow(self):
