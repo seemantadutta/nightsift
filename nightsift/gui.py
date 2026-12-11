@@ -10,8 +10,8 @@ import time
 
 import numpy as np
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel, Qt,
-                            QThread, QTimer, Signal)
-from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPalette, QShortcut
+                            QThread, QTimer, QUrl, Signal)
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QProgressBar,
@@ -36,6 +36,11 @@ WATCH_SECONDS = 30      # 'Watch for new frames': default seconds between checks
 BORDER = {'reject': QColor(230, 50, 50), 'suspect': QColor(240, 190, 30), 'reference': QColor(70, 150, 255)}
 
 APP = 'NightSift'
+HOME_URL = 'https://github.com/seemantadutta/nightsift'
+SHORTCUTS = (('← / →', 'Previous / next frame'), ('Space', 'Play / pause'), ('X / Delete', 'Reject or keep'),
+             ('U', 'Undo my choice'), ('R', 'Compare to the best frame of the group'), ('A', 'Autostretch'),
+             ('F / 1', 'Fit / 1:1 zoom'), ('+ / −', 'Zoom'), ('Ctrl+O', 'Open project'), ('F5', 'Scan'),
+             ('Ctrl+F5', 'Rescan all'), ('Ctrl+M', 'Move rejects'), ('F1', 'This list'), ('Ctrl+Q', 'Exit'))
 VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('ok', 'OK'), ('kept', 'Kept'),
          ('rejected', 'Rejected'), ('mine', 'My choices')]
 VIEW_TIPS = {'flagged': 'Suspect + Rejected: everything that needs or got a second look',
@@ -612,9 +617,88 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.progress)
         self.statusBar().addPermanentWidget(self.lbl_counts)
 
-        act = QAction('Open project', self, shortcut=QKeySequence.Open, triggered=self.choose_project)
-        self.addAction(act)
+        self._build_menus()
         self.resize(1500, 900)
+
+    # -- menus --------------------------------------------------------------------------------
+    def _build_menus(self):
+        """File and Help menus. File actions mirror the buttons and take their enabled state from them
+        when the menu opens, so the two never disagree."""
+        self._mirrors = []           # (QAction, button whose enabled state it follows)
+
+        def act(menu, text, slot, keys=None, follow=None, tip=None):
+            # a shortcut fires even while the menu is closed: only act when the button could
+            a = QAction(text, self, triggered=lambda: self._can(follow) and slot())
+            if keys:
+                a.setShortcut(QKeySequence(keys))
+            if tip:
+                a.setStatusTip(tip)
+            menu.addAction(a)
+            if follow is not None:
+                self._mirrors.append((a, follow))
+            return a
+
+        fm = self.menuBar().addMenu('&File')
+        fm.aboutToShow.connect(self._sync_menu)
+        act(fm, '&Open project…', self.choose_project, QKeySequence.Open, self.btn_open)
+        rm = fm.addMenu('Open &recent')
+        rm.aboutToShow.connect(lambda: self._fill_recent(rm))
+        fm.addSeparator()
+        act(fm, 'Show project folder in Explorer', lambda: self._show_folder(self.store.root), follow=self.btn_move)
+        act(fm, 'Show reject folder in Explorer', lambda: self._show_folder(self.store.reject_dir),
+            follow=self.btn_move)
+        act(fm, 'Change reject folder…', self.choose_reject_dir, follow=self.btn_reject)
+        fm.addSeparator()
+        act(fm, '&Scan', self.start_scan, 'F5', self.btn_scan, 'Measure new and changed frames')
+        act(fm, 'Rescan &all…', self.rescan_all, 'Ctrl+F5', self.btn_rescan)
+        act(fm, 'S&top scan', self.stop_scan, follow=self.btn_stop)
+        fm.addSeparator()
+        act(fm, '&Move rejects…', self.move_rejects, 'Ctrl+M', self.btn_move)
+        act(fm, 'R&estore…', self.restore_rejects, follow=self.btn_restore)
+        fm.addSeparator()
+        act(fm, '&Cull summary…', self.show_flow, follow=self.btn_flow)
+        act(fm, '&Integration time by filter…', self.show_integration, follow=self.btn_flow)
+        fm.addSeparator()
+        act(fm, 'E&xit', self.close, QKeySequence.Quit)
+
+        hm = self.menuBar().addMenu('&Help')
+        act(hm, '&Keyboard shortcuts', self.show_shortcuts, 'F1')
+        act(hm, 'NightSift on &GitHub', lambda: QDesktopServices.openUrl(QUrl(HOME_URL)))
+        hm.addSeparator()
+        act(hm, '&About NightSift', self.show_about)
+
+    def _can(self, btn):
+        return btn is None or (btn.isEnabled() and (btn is self.btn_open or self.store is not None))
+
+    def _sync_menu(self):
+        for a, btn in self._mirrors:
+            a.setEnabled(self._can(btn))
+
+    def _show_folder(self, path):
+        # the shell opens it, so a sleeping disk never blocks this thread
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            QMessageBox.information(self, APP, f'Cannot open {path}.\n(The reject folder is only created '
+                                               'when the first rejects are moved.)')
+
+    def show_shortcuts(self):
+        rows = ''.join(f'<tr><td style="padding-right:18px"><b>{k}</b></td><td>{v}</td></tr>' for k, v in SHORTCUTS)
+        QMessageBox.information(self, f'{APP}: keyboard shortcuts', f'<table>{rows}</table>')
+
+    def show_about(self):
+        import platform
+        from PySide6 import __version__ as pyside_version
+        from . import __version__
+        QMessageBox.about(
+            self, f'About {APP}',
+            f'<h3>{APP} {__version__}</h3>'
+            '<p>Fast two-stage culling of astrophotography FITS subframes: NightSift flags bad frames '
+            'automatically, then you blink through them and decide.</p>'
+            '<p>Rejected frames are only ever moved, to a folder outside the project, and can always '
+            'be restored.</p>'
+            f'<p><a href="{HOME_URL}">{HOME_URL}</a></p>'
+            '<p>Licensed under the GNU General Public License v2.0.</p>'
+            f'<p style="color:#999">Python {platform.python_version()} · PySide6 {pyside_version} · '
+            f'{platform.system()} {platform.release()}</p>')
 
     def _set_enabled(self, on):
         for w in (self.slider, self.spin, self.btn_reset, self.chk_osc, self.btn_scan, self.btn_reject,
@@ -664,8 +748,8 @@ class MainWindow(QMainWindow):
     def _remember_recent(self, path):
         self.settings.setValue('recent_projects', ([path] + [p for p in self._recent() if p != path])[:RECENT_MAX])
 
-    def _fill_recent(self):
-        m = self.recent_menu
+    def _fill_recent(self, m=None):
+        m = m or self.recent_menu
         m.clear()
         recent = self._recent()
         if not recent:

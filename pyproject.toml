@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nightsift"
-version = "1.1.0"
+dynamic = ["version"]
 description = "Fast two-stage culling of astrophotography FITS subframes: auto-flag, then blink."
 requires-python = ">=3.10"
 dependencies = ["numpy", "sep", "opencv-python", "PySide6"]
@@ -18,3 +18,6 @@ packages = ["nightsift"]
 
 [tool.setuptools.package-data]
 nightsift = ["icon.ico", "icon.png"]
+
+[tool.setuptools.dynamic]
+version = {attr = "nightsift.__version__"}
