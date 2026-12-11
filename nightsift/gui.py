@@ -15,7 +15,7 @@ from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPalette, QShort
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QProgressBar,
-                               QPushButton, QSlider, QSpinBox, QSplitter, QStyleFactory, QTableView,
+                               QPushButton, QScrollBar, QSlider, QSpinBox, QSplitter, QStyleFactory, QTableView,
                                QTableWidget, QTableWidgetItem, QTabBar, QToolButton, QVBoxLayout, QWidget, QMenu,
                                QSizePolicy)
 
@@ -55,6 +55,8 @@ def in_view(view, f, store):
             'mine': f['name'] in store.decisions}[view]
 TIER_BG = {'reject': QColor(120, 30, 30), 'suspect': QColor(110, 90, 20)}
 MIN_S, MAX_S, DEFAULT_S = 0.5, 2.0, 1.0
+TL_HINT = 'Drag to select frames · wheel: zoom · right-drag or Shift+wheel: pan · double-click: show all'
+HIGHLIGHT_BG = QColor(40, 75, 140)   # frames selected on the timeline
 
 
 # ---------------------------------------------------------------------------------------------
@@ -143,6 +145,13 @@ class FrameModel(QAbstractTableModel):
     def __init__(self):
         super().__init__()
         self.frames, self.store = [], None
+        self.highlight = set()     # names selected on the timeline
+
+    def set_highlight(self, names):
+        self.highlight = set(names)
+        if self.frames:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.frames) - 1, len(self.COLS) - 1),
+                                  [Qt.BackgroundRole])
 
     def set_frames(self, frames, store):
         self.beginResetModel()
@@ -212,6 +221,8 @@ class FrameModel(QAbstractTableModel):
                 return f'{v:.1f}'
             return f'{v:.0f}'
         if role == Qt.BackgroundRole:
+            if f['name'] in self.highlight:
+                return HIGHLIGHT_BG
             if self.store.is_rejected(f):
                 return TIER_BG['reject']
             if f['tier'] == 'suspect':
@@ -238,6 +249,16 @@ class FrameFilter(QSortFilterProxyModel):
     def set_group(self, g):
         self.group = g
         self.invalidateFilter()
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        """Row numbers (the # column) count the rows as shown: 1, 2, 3… whatever the sort order."""
+        if orientation == Qt.Vertical:
+            if role == Qt.DisplayRole:
+                return section + 1
+            if role == Qt.TextAlignmentRole:
+                return int(Qt.AlignRight | Qt.AlignVCenter)
+            return None
+        return super().headerData(section, orientation, role)
 
     def filterAcceptsRow(self, row, parent):
         src = self.sourceModel()
@@ -412,8 +433,16 @@ class MainWindow(QMainWindow):
         self.table.sortByColumn(2, Qt.AscendingOrder)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.verticalHeader().setDefaultSectionSize(22)
-        self.table.verticalHeader().hide()
+        vh = self.table.verticalHeader()     # the # column: row numbers as shown, never sorted
+        vh.setDefaultSectionSize(22)
+        vh.setSectionsClickable(False)
+        vh.setSectionResizeMode(QHeaderView.Fixed)
+        vh.setDefaultAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.table.setCornerButtonEnabled(False)
+        self.lbl_hash = QLabel('#', self.table)    # title for it, in the table's top-left corner
+        self.lbl_hash.setAlignment(Qt.AlignCenter)
+        self.lbl_hash.setAttribute(Qt.WA_TransparentForMouseEvents)
+        vh.geometriesChanged.connect(self._place_hash)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.selectionModel().currentRowChanged.connect(self._row_changed)
@@ -427,6 +456,8 @@ class MainWindow(QMainWindow):
 
         self.view = ImageView()
         self.view.setFocusPolicy(Qt.NoFocus)        # keys stay with the frame list
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)    # pos arrives in viewport coordinates
+        self.view.customContextMenuRequested.connect(self._view_menu)
         self.view.set_message('Open a project folder to start')
         self.view.zoom_changed.connect(lambda z: self.lbl_zoom.setText(f'{z * 100:.0f}%'))
 
@@ -524,7 +555,7 @@ class MainWindow(QMainWindow):
         self.cmb_metric.setFocusPolicy(Qt.NoFocus)
         self.cmb_metric.currentIndexChanged.connect(
             lambda i: self.timeline.set_metric(self.cmb_metric.itemData(i)))
-        self.lbl_sel = QLabel('Drag across the chart to select a range of frames')
+        self.lbl_sel = QLabel(TL_HINT)
         self.lbl_sel.setStyleSheet('color:#999')
         self.btn_sel_reject = QPushButton('Reject selected')
         self.btn_sel_keep = QPushButton('Keep selected')
@@ -547,6 +578,12 @@ class MainWindow(QMainWindow):
         bv.setContentsMargins(0, 0, 0, 0)
         bv.addLayout(th)
         bv.addWidget(self.timeline, 1)
+        self.tl_scroll = QScrollBar(Qt.Horizontal)     # shown while the timeline is zoomed in
+        self.tl_scroll.setFocusPolicy(Qt.NoFocus)
+        self.tl_scroll.hide()
+        self.tl_scroll.valueChanged.connect(lambda v: self.timeline.set_start(v / 10))
+        self.timeline.view_changed.connect(self._timeline_view)
+        bv.addWidget(self.tl_scroll)
         vsplit = QSplitter(Qt.Vertical)
         vsplit.addWidget(split)
         vsplit.addWidget(bottom)
@@ -1008,10 +1045,27 @@ class MainWindow(QMainWindow):
 
     def _timeline_selected(self, names):
         on = bool(names)
-        self.lbl_sel.setText(f'{len(names)} frame(s) selected:' if on else
-                             'Drag across the chart to select a range of frames')
+        self.lbl_sel.setText(f'{len(names)} frame(s) selected (highlighted in the list):' if on else TL_HINT)
         for b in (self.btn_sel_reject, self.btn_sel_keep, self.btn_sel_clear):
             b.setVisible(on)
+        self.model.set_highlight(names)
+        if on:   # bring the first selected frame that this tab shows into view
+            for r in range(self.proxy.rowCount()):
+                if self.model.frames[self.proxy.mapToSource(self.proxy.index(r, 0)).row()]['name'] in names:
+                    self.table.scrollTo(self.proxy.index(r, 0), QAbstractItemView.PositionAtCenter)
+                    break
+
+    def _timeline_view(self, v0, vn, n):
+        """Keep the scroll bar under the timeline in step with its zoom (units of 0.1 frame)."""
+        zoomed = vn < n
+        self.tl_scroll.setVisible(zoomed)
+        if zoomed:
+            self.tl_scroll.blockSignals(True)
+            self.tl_scroll.setRange(0, int(round((n - vn) * 10)))
+            self.tl_scroll.setPageStep(max(1, int(round(vn * 10))))
+            self.tl_scroll.setSingleStep(10)
+            self.tl_scroll.setValue(int(round(v0 * 10)))
+            self.tl_scroll.blockSignals(False)
 
     def _set_decision(self, f, want_reject):
         """Record a manual choice; matching what stage 1 decided removes the override."""
@@ -1157,6 +1211,7 @@ class MainWindow(QMainWindow):
             src = self.proxy.mapToSource(self.proxy.index(r, 0)).row()
             if self.model.frames[src]['name'] == name:
                 self.table.setCurrentIndex(self.proxy.index(r, 0))
+                self.table.scrollTo(self.proxy.index(r, 0), QAbstractItemView.PositionAtCenter)
                 return
 
     def _row_changed(self, cur, _prev):
@@ -1360,6 +1415,42 @@ class MainWindow(QMainWindow):
         self.proxy.set_view(VIEWS[i][0])
         self.btn_clear_mine.setVisible(VIEWS[i][0] == 'mine')
         self._update_counts()
+
+    def _place_hash(self):
+        try:
+            self.lbl_hash.setGeometry(0, 0, self.table.verticalHeader().width(),
+                                      self.table.horizontalHeader().height())
+        except RuntimeError:     # window closing: the header is already gone
+            pass
+
+    def _view_menu(self, pos):
+        """Right-click on the picture: reject / keep the frame selected in the list."""
+        f = self._current_frame()
+        if not f or not self.store:
+            return
+        m = f['metrics']
+        rej = self.store.is_rejected(f)
+        menu = QMenu(self)
+        title = menu.addAction(f'{m.get("date", "")[5:16].replace("T", " ")}  {m.get("filter", "")}  ·  '
+                               f'{self.model.status(f)}')
+        title.setEnabled(False)
+        if self.btn_compare.isChecked():
+            note = menu.addAction('(acts on the frame in the list, not the reference shown)')
+            note.setEnabled(False)
+        menu.addSeparator()
+        a_rej = menu.addAction('Reject this frame  (X)')
+        a_keep = menu.addAction('Keep this frame  (X)')
+        a_rej.setEnabled(not rej)
+        a_keep.setEnabled(rej)
+        a_undo = menu.addAction('Undo my choice  (U)')
+        a_undo.setEnabled(f['name'] in self.store.decisions)
+        chosen = menu.exec(self.view.viewport().mapToGlobal(pos))
+        if chosen in (a_rej, a_keep):
+            self._set_decision(f, chosen is a_rej)
+            self.store.save('decisions')
+            self._decisions_changed()
+        elif chosen is a_undo:
+            self.undo_current()
 
     def undo_current(self):
         """U: forget the manual choice for this frame (back to the automatic result)."""

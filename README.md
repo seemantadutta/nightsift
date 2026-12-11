@@ -42,6 +42,10 @@ The frame tabs (All, Flagged, Suspect, OK, Kept, Rejected, My choices) show how 
 
 **Frame flow…** (next to Move rejects…, also in the status bar's right-click menu) draws a diagram of where every frame ends up: from its filter, through the verdict (ok, suspect, rejected and why, or your own choice), into the project folder WBPP stacks or the reject folder. Bands can be sized by integration time or frame count.
 
+Right-click the picture to reject or keep the frame selected in the list (same as X), or undo your choice. The **#** column numbers the rows as they are shown (1, 2, 3… in any sort order).
+
+The **timeline** shows one metric for every frame of the selected group (or all groups). Its x axis is the frames in capture order, evenly spaced, with all nights one after another: a vertical line and the night's date start each night, and the hour labels are local clock time from the FITS header. Gaps in time (clouds, meridian flip) are not drawn as gaps. Mouse wheel zooms around the cursor, right-drag or Shift+wheel pans (a scroll bar appears while zoomed in), double-click shows everything again. Click a dot to jump to that frame in the list; drag across the chart to select a range, which is highlighted in the list and can be rejected or kept in one go.
+
 **Command line:**
 
 ```
