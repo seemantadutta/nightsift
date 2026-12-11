@@ -1059,7 +1059,7 @@ class MainWindow(QMainWindow):
         if self.store and self.frames:
             it = integration_by_filter(self.store, self.frames)
             t = it['total']
-            integ = f'kept {fmt_duration(t["ok"] + t["suspect"])} · '
+            integ = f'kept {n - nrej} ({fmt_duration(t["ok"] + t["suspect"])}) · '
             rows = ''.join(f'<tr><td>{k}</td>' + ''.join(f'<td align=right>&nbsp;{fmt_duration(v)}</td>' for v in (
                 r['ok'], r['suspect'], r['reject'], r['ok'] + r['suspect'])) + '</tr>' for k, r in it.items())
             self.lbl_counts.setToolTip('<b>Integration time</b> (kept = ok + suspect, what stays in the project)'
