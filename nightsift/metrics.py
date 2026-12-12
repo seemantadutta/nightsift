@@ -11,6 +11,7 @@ import sep
 from .fitsio import read_fits
 
 METRICS_VERSION = 3   # bump when measurements change, so cached values get re-measured (3: trail)
+METRICS_NEWS = 'the trail check, which catches guiding failures'   # what re-measuring adds; shown to the user
 PREVIEW_MAX_W = 2100   # preview width target (pixels)
 STAMP_R = 12           # cutout radius for full-res star measurement
 MAX_STARS = 500        # brightest stars used for HFR / shape
