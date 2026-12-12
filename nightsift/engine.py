@@ -9,6 +9,7 @@ import numpy as np
 
 from .fitsio import read_header
 from .metrics import analyze_file
+from .rules import RuleSet
 from .scoring import _limits, evaluate, group_key, severity
 
 DEFAULT_WORKERS = 6
@@ -165,6 +166,26 @@ def scan_iter(store, workers=DEFAULT_WORKERS, cancelled=lambda: False, force=Fal
             store.save('metrics', 'skipped')
 
 
+def project_rules(store):
+    """The project's own expressions (config.json 'rules') as a RuleSet, or None if it has none."""
+    spec = store.config.get('rules')
+    return RuleSet(spec) if spec else None
+
+
+def _severity(m, med, limits, tier, reasons, rules):
+    """scoring.severity, in step with the tier when the user's rules changed it: a frame flagged only by
+    a rule sits at that tier's limit, and checks that are switched off do not count."""
+    v = severity(m, med, limits)
+    if not rules or v == float('inf'):
+        return v
+    if not rules.builtin:
+        v = float('nan')
+    if any(r.startswith('rule: ') for r in reasons):
+        floor = 1.0 if tier == 'reject' else 0.0
+        v = max(v, floor) if np.isfinite(v) else floor
+    return v
+
+
 def build_frames(store, strictness, paths=None):
     """Frames present on disk (incl. the reject folder), with metrics + tier, in display order.
     paths: {basename: path} if already known (the GUI passes its list, so it never walks the disk)."""
@@ -172,7 +193,8 @@ def build_frames(store, strictness, paths=None):
         paths = {os.path.basename(p): p for p in store.discover(include_rejected=True)}
     with store.lock:
         ms = [m for n, m in store.metrics.items() if n in paths]
-    result, stats = evaluate(ms, strictness)
+    rules = project_rules(store)
+    result, stats = evaluate(ms, strictness, rules)
     limits = _limits(strictness)
     frames = []
     for m in ms:
@@ -180,7 +202,7 @@ def build_frames(store, strictness, paths=None):
         tier, reasons = result[n]
         g = group_key(m)
         frames.append(dict(name=n, path=paths[n], metrics=m, group=g, tier=tier, reasons=reasons,
-                           severity=severity(m, stats[g], limits)))
+                           severity=_severity(m, stats[g], limits, tier, reasons, rules)))
     frames.sort(key=lambda f: (f['group'], f['metrics'].get('date', ''), f['name']))
     return frames, stats
 

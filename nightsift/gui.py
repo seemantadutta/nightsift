@@ -19,10 +19,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableWidget, QTableWidgetItem, QTabBar, QToolButton, QVBoxLayout, QWidget, QMenu,
                                QSizePolicy)
 
-from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, scan_iter,
+from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, project_rules, scan_iter,
                      write_candidates)
 from .scoring import MIN_GROUP, night_of
-from . import crashlog, movedialog, sankey
+from . import crashlog, movedialog, rulesdialog, sankey
 from .align import align
 from .imageview import ImageView
 from .scoring import _limits
@@ -42,7 +42,7 @@ HOME_URL = 'https://github.com/seemantadutta/nightsift'
 SHORTCUTS = (('← / →', 'Previous / next frame'), ('Space', 'Play / pause'), ('X / Delete', 'Reject or keep'),
              ('U', 'Undo my choice'), ('R', 'Compare to the best frame of the group'), ('A', 'Autostretch'),
              ('F / 1', 'Fit / 1:1 zoom'), ('+ / −', 'Zoom'), ('Ctrl+O', 'Open project'), ('F5', 'Scan'),
-             ('Ctrl+F5', 'Rescan all'), ('Ctrl+M', 'Move rejects'), ('F1', 'This list'), ('Ctrl+Q', 'Exit'))
+             ('Ctrl+F5', 'Rescan all'), ('Ctrl+M', 'Move rejects'), ('Ctrl+E', 'Expressions'), ('F1', 'This list'), ('Ctrl+Q', 'Exit'))
 VIEWS = [('all', 'All'), ('flagged', 'Flagged'), ('suspect', 'Suspect'), ('ok', 'OK'), ('kept', 'Kept'),
          ('rejected', 'Rejected'), ('mine', 'My choices')]
 VIEW_TIPS = {'flagged': 'Suspect + Rejected: everything that needs or got a second look',
@@ -364,6 +364,8 @@ class MainWindow(QMainWindow):
         self.slider.valueChanged.connect(lambda v: self.spin.setValue(v / 100))
         self.spin.valueChanged.connect(self._strictness_changed)
         self.btn_reset.clicked.connect(lambda: self.spin.setValue(DEFAULT_S))
+        self.btn_rules = QPushButton('Expressions…')
+        self.btn_rules.clicked.connect(self.edit_rules)
         self.chk_osc = QCheckBox('Colour camera (OSC)')
         self.chk_osc.setToolTip('Tick for one-shot-colour (Bayer) data. Frames are measured on 2x2 '
                                 'superpixels so the colour pattern does not distort star shapes.')
@@ -400,6 +402,7 @@ class MainWindow(QMainWindow):
         r2.addWidget(self.slider)
         r2.addWidget(self.spin)
         r2.addWidget(self.btn_reset)
+        r2.addWidget(self.btn_rules)
         r2.addSpacing(20)
         r2.addWidget(self.chk_osc)
         r2.addStretch(1)
@@ -684,6 +687,7 @@ class MainWindow(QMainWindow):
         act(fm, '&Move rejects…', self.move_rejects, 'Ctrl+M', self.btn_move)
         act(fm, 'R&estore…', self.restore_rejects, follow=self.btn_restore)
         fm.addSeparator()
+        act(fm, 'Expressions…', self.edit_rules, 'Ctrl+E', self.btn_rules)
         act(fm, '&Cull summary…', self.show_flow, follow=self.btn_flow)
         act(fm, '&Integration time by filter…', self.show_integration, follow=self.btn_flow)
         fm.addSeparator()
@@ -730,7 +734,7 @@ class MainWindow(QMainWindow):
             f'{platform.system()} {platform.release()}</p>')
 
     def _set_enabled(self, on):
-        for w in (self.slider, self.spin, self.btn_reset, self.chk_osc, self.btn_scan, self.btn_reject,
+        for w in (self.slider, self.spin, self.btn_reset, self.btn_rules, self.chk_osc, self.btn_scan, self.btn_reject,
                   self.btn_move, self.btn_restore, self.btn_rescan, self.chk_watch):
             w.setEnabled(on)
 
@@ -761,6 +765,8 @@ class MainWindow(QMainWindow):
         self.progress.hide()
         self.btn_open.setEnabled(True)
         self._set_enabled(self.store is not None)
+        if self.store:
+            self._show_rules()
         self.lbl_status.setText('')
         if path not in self._recent():
             QMessageBox.warning(self, APP, f'Cannot open {path}:\n{err}')
@@ -815,6 +821,7 @@ class MainWindow(QMainWindow):
         self.slider.setValue(int(round(self.store.strictness * 100)))
         self.spin.blockSignals(False)
         self._set_enabled(True)
+        self._show_rules()
         self.refresh(keep_selection=False)
         self._fit_columns()
         self.chk_osc.setChecked(self.store.osc)   # first scan of a project decides it from the headers
@@ -872,6 +879,40 @@ class MainWindow(QMainWindow):
             self.store.config['strictness'] = round(v, 2)
             self.store.save('config')
             self.refresh()
+
+    def edit_rules(self):
+        """The user's own expressions, on top of (or instead of) the built-in checks."""
+        dlg = rulesdialog.RulesDialog(self, self.store, self.frames, self.spin.value(), self.settings)
+        ok, spec = dlg.exec() == rulesdialog.QDialog.Accepted, dlg.spec()
+        dlg.deleteLater()
+        if not ok:
+            return
+        if spec['reject'] or spec['suspect'] or not spec['builtin']:
+            self.store.config['rules'] = spec
+        else:
+            self.store.config.pop('rules', None)
+        self.store.save('config')
+        self._show_rules()
+        self.refresh()
+
+    def _show_rules(self):
+        """Make it visible on the button that a project has its own rules."""
+        rules = project_rules(self.store)
+        own = rules is not None and not rules.builtin
+        tip = 'Flag frames with your own rules, e.g. FWHM > 5.5. Remembered for this project.'
+        text = 'Expressions…'
+        if rules:
+            text = f'Expressions ({rules.count}{" only" if own else ""})…'
+            tip += ''.join(f'\n{t.capitalize()} if: {src}' for t, ls in rules.lines.items() for _n, src, f, _e in ls if f)
+            if own:
+                tip += "\nNightSift's own checks are off, so the strictness has no effect."
+            if rules.errors:
+                text = '⚠ ' + text
+                tip += ''.join(f'\nNOT USED: {src} ({e})' for _t, _n, src, e in rules.errors)
+        self.btn_rules.setText(text)
+        self.btn_rules.setToolTip(tip)
+        for w in (self.slider, self.spin, self.btn_reset):
+            w.setEnabled(not own)
 
     def _osc_clicked(self, checked):
         n = len(self.store.metrics)
@@ -1214,7 +1255,9 @@ class MainWindow(QMainWindow):
         g = self.proxy.group
         fs = [f for f in self.frames if not g or f['group'] == g]
         cur = self._current_frame()
-        self.timeline.set_data(fs, {f['name']: self._status(f) for f in fs}, _limits(self.spin.value()),
+        rules = project_rules(self.store)      # no limit lines when the built-in checks are off
+        limits = _limits(self.spin.value()) if not rules or rules.builtin else None
+        self.timeline.set_data(fs, {f['name']: self._status(f) for f in fs}, limits,
                                cur['name'] if cur else None)
 
     def _timeline_clicked(self, name):
@@ -1685,6 +1728,7 @@ def _dark_palette(app):
                       (QPalette.ButtonText, text), (QPalette.ToolTipBase, alt), (QPalette.ToolTipText, text),
                       (QPalette.Highlight, QColor(60, 100, 170)), (QPalette.HighlightedText, QColor(255, 255, 255))):
         p.setColor(role, col)
+    p.setColor(QPalette.PlaceholderText, QColor(135, 135, 135))
     p.setColor(QPalette.Disabled, QPalette.Text, QColor(120, 120, 120))
     p.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(120, 120, 120))
     app.setPalette(p)

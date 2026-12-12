@@ -32,6 +32,8 @@ def _tip(title, fs, proj):
 def _reason_bucket(reasons):
     """The first (decisive) reason of an automatic reject, in a few plain-language groups."""
     r = (reasons or ['?'])[0]
+    if r.startswith('rule: '):
+        return 'your expressions'
     if r.startswith('trail'):
         return 'trailed stars (guiding)'
     if r.startswith('weight'):

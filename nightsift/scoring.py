@@ -26,6 +26,8 @@ import os
 from datetime import datetime, timedelta
 import numpy as np
 
+from .rules import Group
+
 #                      reject  suspect
 WEIGHT_BELOW = (0.10, 0.40)   # (SNR / median)^2
 FWHM_RATIO_ABOVE = (2.00, 1.50)
@@ -143,8 +145,9 @@ def severity(m, med, limits):
     return float(max(vals)) if vals else float('nan')
 
 
-def evaluate(ms, strictness=1.0):
-    """Return ({name: (tier, [reasons])}, {group: median stats})."""
+def evaluate(ms, strictness=1.0, rules=None):
+    """Return ({name: (tier, [reasons])}, {group: median stats}).
+    rules: the user's own expressions (rules.RuleSet), applied on top of the checks above."""
     limits = _limits(strictness)
     groups = {}
     for m in ms:
@@ -155,6 +158,8 @@ def evaluate(ms, strictness=1.0):
                for k in ('nstars', 'hfr', 'elong', 'ecc', 'bg', 'snr', 'fwhm')}
         med['n'] = len(gm)
         stats[g] = med
+        group = Group(gm, med, night_of(gm[0])) if rules else None
         for m in gm:
-            result[os.path.basename(m['file'])] = classify(m, med, limits)
+            verdict = classify(m, med, limits)
+            result[os.path.basename(m['file'])] = rules.apply(m, group, *verdict) if rules else verdict
     return result, stats
