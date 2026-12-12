@@ -11,6 +11,8 @@ See README.md for user-facing behaviour.
 | `fitsio.py` | Minimal fast FITS reader (uint16 fast path: in-place byteswap + XOR 0x8000; one disk read per file) |
 | `metrics.py` | Per-frame measurement (`analyze_file`). Detects stars with sep on a 2×2-binned image, then measures HFR/FWHM/ecc/flux on full-res stamps and derives SNR. Also writes the binned uint16 preview. Bump `METRICS_VERSION` when the measurements change, so caches get invalidated, and say what's new in `METRICS_NEWS` (shown in the re-measure prompt). |
 | `scoring.py` | Group rules and thresholds. Group = night (date − 12 h) + filter + exposure. Tiers are reject / suspect / ok, and a frame is flagged if ANY check fails. `strictness` scales the ratios as `v**(1/s)`. |
+| `rules.py` | The user's own expressions (config.json `rules`): tokenizer, parser, group statistics, `RuleSet.apply`. Never `eval()` user text. Unknown (nan) values never flag a frame. |
+| `rulesdialog.py` | The Expressions… window: editor, variable list, live match counts, presets (QSettings). |
 | `store.py` | Per-project cache in `<project>/.nightsift/`: metrics.json, decisions.json, moved.json, config.json, skipped.json, previews/*.npy, rejects.csv, moves.log. Also handles moving files to and from the reject folder. |
 | `engine.py` | Scan pipeline (`scan_iter`, phases files/check/osc/measure) using a ProcessPoolExecutor at background priority, plus `build_frames`, `plan_moves`, `execute_moves` and the integration-time summary. |
 | `cli.py` | `nightsift scan/blink/watch/restore/apply/all`. |

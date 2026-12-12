@@ -15,7 +15,7 @@ import sys
 import time
 
 from .engine import (DEFAULT_WORKERS, build_frames, execute_moves, fmt_duration, integration_by_filter,
-                     plan_moves, scan_iter, write_candidates)
+                     plan_moves, project_rules, scan_iter, write_candidates)
 from .store import Store
 
 
@@ -52,6 +52,12 @@ def report(frames, stats, store):
             d = store.decisions.get(f['name'])
             tag = f'  [you: {d}]' if d else ''
             print(f'   {mark} {f["metrics"].get("date", "")[11:19]}  {f["group"]:<24} {", ".join(f["reasons"])}{tag}')
+    rules = project_rules(store)
+    if rules:
+        print(f'\n  {rules.count} expression(s) of this project applied'
+              + ('' if rules.builtin else "; NightSift's own checks are off"))
+        for t, n, src, e in rules.errors:
+            print(f'  ! {t} line {n} NOT used: {src}  ({e})')
     nok = sum(f['tier'] == 'ok' for f in frames)
     print(f'\n  {nok}/{len(frames)} frames ok ({nok / len(frames):.0%}).')
     report_integration(frames, store)

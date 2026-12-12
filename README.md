@@ -90,6 +90,25 @@ The trail check stacks the brightest stars of a frame into one composite star: e
 
 The strictness slider scales these limits. The defaults were tuned so that every frame rejected by hand in two real datasets is flagged at strictness 1.0.
 
+### Your own rules
+
+**Expressions…** (Ctrl+E) flags frames with rules you write yourself, in the style of PixInsight's SubframeSelector:
+
+```
+Reject if:    FWHM > 5.5 || Trail > 2
+Suspect if:   EccentricitySigma > 3 && Filter == "H"
+              Altitude < 25
+```
+
+- One condition per line; any line that is true flags the frame. Use `&&`, `||`, `!`, brackets, `+ - * / ^`, `abs`, `min`, `max`, `sqrt`, and `#` for a comment.
+- Variables: `FWHM` (arcsec), `FWHMPx`, `HFR`, `Eccentricity`, `Trail` (%), `Stars`, `SNR`, `Weight` (%), `Median` (sky, ADU), `Altitude`, `Exposure`, `Filter`, `Night`. The window lists them with the values in your project and shows how many frames each line matches as you type.
+- Add `Sigma`, `Median`, `Min` or `Max` to a number to compare with the same night + filter + exposure. `FWHMSigma > 3` means more than 3 sigmas above the group median. The sigma is robust (from the median absolute deviation), so a few bad frames do not widen it.
+- The rules add to the checks above and can only flag more frames. Untick **Also use NightSift's own checks** to let only your rules decide; frames without stars are always rejected.
+- Frames you rejected or kept by hand stay that way. A frame with no value for a variable (for example `Altitude` when the header has none) is not flagged by it.
+- A PixInsight *approval* expression says which frames are good, so put it in `!( … )`. NightSift measures stars its own way, so limits may need adjusting.
+
+The rules are saved with the project and also used by the command line. Presets let you reuse them in other projects.
+
 ## Files it creates
 
 Each project gets a `.nightsift/` cache folder with these contents:
@@ -122,10 +141,11 @@ The desktop app keeps a log of errors and crashes in `%LOCALAPPDATA%\NightSift\n
 | Ctrl+O | Open project |
 | F5 / Ctrl+F5 | Scan / Rescan all |
 | Ctrl+M | Move rejects |
+| Ctrl+E | Expressions (your own rules) |
 | F1 | List of shortcuts |
 | Ctrl+Q | Exit |
 
-The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page, the log folder and About.
+The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, Expressions, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page, the log folder and About.
 
 ## License
 
