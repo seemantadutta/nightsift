@@ -101,6 +101,10 @@ Each project gets a `.nightsift/` cache folder with these contents:
 
 Rejected frames go outside the project, to `<project>_rejected/<night folder>/`, so that WBPP does not pick them up. You can change the location in the app or with `-r`.
 
+## If the app crashes
+
+The desktop app keeps a log of errors and crashes in `%LOCALAPPDATA%\NightSift\nightsift.log` (**Help → Show log folder**). It stays on your PC. Attach it when you report a problem, but look through it first: it can contain folder and file names.
+
 ## Desktop app shortcuts
 
 | Key | Action |
@@ -119,7 +123,7 @@ Rejected frames go outside the project, to `<project>_rejected/<night folder>/`,
 | F1 | List of shortcuts |
 | Ctrl+Q | Exit |
 
-The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page and About.
+The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page, the log folder and About.
 
 ## License
 

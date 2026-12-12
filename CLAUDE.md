@@ -16,6 +16,7 @@ See README.md for user-facing behaviour.
 | `cli.py` | `nightsift scan/blink/watch/restore/apply/all`. |
 | `app.py` | GUI launcher (`python -m nightsift.app`). It must NOT import Qt at top level, because the scan worker processes re-import it. |
 | `gui.py` | Main PySide6 window: group table, tabbed frame table, viewer, timeline, compare-to-best (R), watch mode. |
+| `crashlog.py` | Error and crash log for the desktop app (`%LOCALAPPDATA%/NightSift/nightsift.log`): uncaught Python errors, Qt messages, faulthandler. |
 | `imageview.py` | QGraphicsView viewer: zoom/pan, STF LUT, full-res load on zoom, flip/offset display for compare mode. |
 | `timeline.py` | Metric-vs-time plot: Hubble palette colours, shaded bad zones, drag-select. |
 | `align.py` | Aligns previews for compare mode: detects a meridian flip (180°) and the dither shift with cv2.matchTemplate. |
@@ -28,6 +29,7 @@ See README.md for user-facing behaviour.
 - **Rejects go OUTSIDE the project**, to `<project>_rejected/<night folder>/`, because WBPP ingests the whole project folder.
 - **Skip calibration frames.** Only LIGHT frames are scanned; darks, flats and bias are ignored.
 - **No disk I/O on the GUI thread.** Project folders are often on spinning HDDs, and a folder walk on the UI thread freezes the app. Use the QThreads (OpenThread, ScanThread), and use targeted `store.save('config'|'decisions'|…)` calls.
+- **Never drop the last reference to a QThread before `wait()`.** Signals sent from inside `run()` arrive while the thread is still running; freeing it then makes Qt abort the app.
 - **Mind memory use.** Keep the uint16 path, sep pixstack 3M and the default of 6 workers.
 - **Judge frames by measured data, not by how the stretch looks.**
 - UI: use checkboxes rather than toggle buttons.

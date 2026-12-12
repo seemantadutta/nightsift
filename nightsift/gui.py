@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, scan_iter,
                      write_candidates)
 from .scoring import MIN_GROUP, night_of
-from . import movedialog, sankey
+from . import crashlog, movedialog, sankey
 from .align import align
 from .imageview import ImageView
 from .scoring import _limits
@@ -664,6 +664,7 @@ class MainWindow(QMainWindow):
         hm = self.menuBar().addMenu('&Help')
         act(hm, '&Keyboard shortcuts', self.show_shortcuts, 'F1')
         act(hm, 'NightSift on &GitHub', lambda: QDesktopServices.openUrl(QUrl(HOME_URL)))
+        act(hm, 'Show &log folder', lambda: self._show_folder(crashlog.log_dir()))
         hm.addSeparator()
         act(hm, '&About NightSift', self.show_about)
 
@@ -987,6 +988,11 @@ class MainWindow(QMainWindow):
                                     'you can review frames meanwhile (flags settle once a night is fully measured)')
 
     def _scan_done(self, n, secs):
+        # finished_scan is sent from inside run(), so the thread may still be on its way out. Wait for it
+        # (microseconds) before dropping our reference below: otherwise the thread ends up deleting its
+        # own QThread while running, and Qt aborts the whole app.
+        if self.scan_thread:
+            self.scan_thread.wait()
         if n and not self._auto_scan:   # remember the last scan that measured something (status bar)
             self.store.config['last_scan'] = dict(frames=n, seconds=round(secs, 1),
                                                   rescan=bool(self.scan_thread and self.scan_thread.force),
@@ -1570,6 +1576,8 @@ class MainWindow(QMainWindow):
         if self.scan_thread and self.scan_thread.isRunning():
             self.scan_thread.cancel()
             self.scan_thread.wait()
+        if self._open_thread:            # still opening a project: Qt aborts if it outlives the window
+            self._open_thread.wait()
         if self.store:
             self.store.save()
         super().closeEvent(e)
@@ -1590,6 +1598,7 @@ def _dark_palette(app):
 
 
 def main():
+    crashlog.install()
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
     app.setWindowIcon(QIcon(os.path.join(os.path.dirname(__file__), 'icon.png')))
@@ -1604,4 +1613,6 @@ def main():
             settings.setValue('last_project', old)
     w = MainWindow(sys.argv[1] if len(sys.argv) > 1 else None)
     w.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    crashlog.write(f'closed normally (exit code {code})')   # no such line after a start = it crashed
+    sys.exit(code)
