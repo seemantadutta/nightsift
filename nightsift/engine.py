@@ -2,7 +2,8 @@
 import csv
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 
 import numpy as np
 
@@ -53,15 +54,16 @@ def looks_osc(path):
         return False
 
 
-def pending_lights(store, force=False, files=None, on_progress=None):
+def pending_lights(store, force=False, files=None, on_progress=None, keep_old=False):
     """Light frames that still need measuring (new, changed, or measured in the other mono/OSC mode).
     force=True: every frame (full rescan: re-measure and rebuild all previews).
+    keep_old=True: leave frames alone that only an older NightSift version measured.
     on_progress(done, total) is called while file headers are being checked."""
     if force:
         store.skipped.clear()          # re-check calibration frames too
     if files is None:
         files = store.discover(include_rejected=True)
-    todo = [f for f in files if force or (not store.is_current(f) and not store.is_skipped(f))]
+    todo = [f for f in files if force or (not store.is_current(f, any_version=keep_old) and not store.is_skipped(f))]
     lights = []
     for i, f in enumerate(todo):
         light = is_light(f)
@@ -82,23 +84,29 @@ def detect_osc(store, lights):
     return store.osc
 
 
-def scan_iter(store, workers=DEFAULT_WORKERS, cancelled=lambda: False, force=False, on_phase=None):
+def scan_iter(store, workers=DEFAULT_WORKERS, cancelled=lambda: False, force=False, on_phase=None,
+              paused=lambda: False, keep_old=False):
     """Measure pending frames (all frames if force). Yields (done, total, path, error_or_None) after
     each frame; metrics land in store.metrics as they arrive, replacing old values one by one, so a
     cancelled rescan leaves the not-yet-reached frames with their previous results.
+
+    While paused() is true no new frame is started; the few being read are finished and the workers
+    then wait idle. keep_old: see pending_lights.
 
     on_phase(phase, a, b) reports what happens before measuring starts:
       ('files', paths_list, None)  - discovery done (all FITS in project + reject folder)
       ('check', done, total)       - reading headers to pick out the light frames
       ('osc', is_osc, None)        - colour mode decided (first scan of a project)
-      ('measure', 0, total)        - measuring starts"""
+      ('measure', 0, total)        - measuring starts
+    and during it:
+      ('paused', done, total)      - paused, and the frames being read are finished"""
     phase = on_phase or (lambda *a: None)
     files = store.discover(include_rejected=True)
     phase('files', files, None)
     if cancelled():
         return
     n_skipped = len(store.skipped)
-    todo = pending_lights(store, force, files, lambda d, t: phase('check', d, t))
+    todo = pending_lights(store, force, files, lambda d, t: phase('check', d, t), keep_old)
     phase('osc', detect_osc(store, todo), None)
     if not todo or cancelled():
         if len(store.skipped) != n_skipped:   # nothing measured: only new calibration frames to remember
@@ -107,24 +115,52 @@ def scan_iter(store, workers=DEFAULT_WORKERS, cancelled=lambda: False, force=Fal
     phase('measure', 0, len(todo))
     osc, done, last_save = store.osc, 0, time.perf_counter()
     with ProcessPoolExecutor(workers, initializer=_background_mode) as ex:
-        futs = {ex.submit(_worker, f, store.preview_path(os.path.basename(f)), osc): f for f in todo}
+        # frames are handed out a few at a time (enough to keep every worker busy), so a pause or stop
+        # takes effect as soon as those few are done
+        queue, futs, idle = deque(todo), {}, False
         try:
-            for fu in as_completed(futs):
-                path, err = futs[fu], None
-                try:
-                    m = fu.result()
-                    with store.lock:
-                        store.metrics[os.path.basename(path)] = m
-                except Exception as e:
-                    err = repr(e)
-                done += 1
-                yield done, len(todo), path, err
+            while (queue or futs) and not cancelled():
+                failed = []
+                while queue and len(futs) < workers + 2 and not paused():
+                    f = queue.popleft()
+                    try:
+                        futs[ex.submit(_worker, f, store.preview_path(os.path.basename(f)), osc)] = f
+                    except Exception as e:       # the pool broke (e.g. a worker was killed): report, don't hang
+                        failed.append((f, repr(e)))
+                        break
+                if not futs and not failed:      # paused, and nothing is being read any more
+                    if not idle:
+                        idle = True
+                        store.save('metrics', 'skipped')
+                        phase('paused', done, len(todo))
+                    time.sleep(0.1)
+                    continue
+                idle = False
+                ready = wait(futs, timeout=0.5, return_when=FIRST_COMPLETED).done if futs else ()
+                results = failed
+                for fu in ready:
+                    path, err = futs.pop(fu), None
+                    try:
+                        m = fu.result()
+                        with store.lock:
+                            store.metrics[os.path.basename(path)] = m
+                    except Exception as e:
+                        err = repr(e)
+                    results.append((path, err))
+                for path, err in results:
+                    done += 1
+                    yield done, len(todo), path, err
                 if time.perf_counter() - last_save > 30:
                     store.save('metrics', 'skipped')
                     last_save = time.perf_counter()
-                if cancelled():
-                    ex.shutdown(wait=True, cancel_futures=True)
-                    break
+            if futs:                             # stopped: keep the results of the frames being read
+                ex.shutdown(wait=True, cancel_futures=True)
+                for fu, path in futs.items():
+                    if not fu.cancelled() and fu.exception() is None:
+                        with store.lock:
+                            store.metrics[os.path.basename(path)] = fu.result()
+                        done += 1
+                        yield done, len(todo), path, None
         finally:
             store.save('metrics', 'skipped')
 

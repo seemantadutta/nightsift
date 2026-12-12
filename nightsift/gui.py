@@ -22,15 +22,17 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
 from .engine import (DEFAULT_WORKERS, build_frames, fmt_duration, integration_by_filter, scan_iter,
                      write_candidates)
 from .scoring import MIN_GROUP, night_of
-from . import movedialog, sankey
+from . import crashlog, movedialog, sankey
 from .align import align
 from .imageview import ImageView
 from .scoring import _limits
 from .timeline import METRICS, Timeline
+from .metrics import METRICS_NEWS, METRICS_VERSION
 from .store import Store
 from .viewer import stf_lut
 
 LINEAR_LUT = (np.arange(65536) >> 8).astype(np.uint8)   # autostretch off: raw linear data
+RATE_MIN_FRAMES = 20    # smaller scans are mostly start-up time: no use for estimating
 RECENT_MAX = 10         # recent projects remembered
 WATCH_SECONDS = 30      # 'Watch for new frames': default seconds between checks (adjustable in the app)
 BORDER = {'reject': QColor(230, 50, 50), 'suspect': QColor(240, 190, 30), 'reference': QColor(70, 150, 255)}
@@ -88,20 +90,37 @@ class ScanThread(QThread):
     phase = Signal(str, object, object)     # see engine.scan_iter(on_phase=...)
     finished_scan = Signal(int, float)      # frames measured, seconds
 
-    def __init__(self, store, workers=DEFAULT_WORKERS, force=False):
+    def __init__(self, store, workers=DEFAULT_WORKERS, force=False, keep_old=False):
         super().__init__()
         self.store, self.workers, self._cancel, self.force = store, workers, False, force
+        self.keep_old = keep_old
+        self.paused = False
+        self._paused_at, self._paused_s = 0.0, 0.0
 
     def cancel(self):
         self._cancel = True
 
+    def set_paused(self, on):
+        """Returns how long the pause lasted when it ends (seconds), else 0."""
+        if on == self.paused:
+            return 0.0
+        self.paused, took = on, 0.0
+        if on:
+            self._paused_at = time.perf_counter()
+        else:
+            took = time.perf_counter() - self._paused_at
+            self._paused_s += took
+        return took
+
     def run(self):
         t0, n = time.perf_counter(), 0
         for done, total, path, err in scan_iter(self.store, self.workers, cancelled=lambda: self._cancel,
-                                                force=self.force, on_phase=self.phase.emit):
+                                                force=self.force, on_phase=self.phase.emit,
+                                                paused=lambda: self.paused, keep_old=self.keep_old):
             n = done
             self.progress.emit(done, total, path, err or '')
-        self.finished_scan.emit(n, time.perf_counter() - t0)
+        self.set_paused(False)
+        self.finished_scan.emit(n, time.perf_counter() - t0 - self._paused_s)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -297,6 +316,7 @@ class MainWindow(QMainWindow):
         self.watch_timer = QTimer(self, interval=150, timeout=self._watch_update)
         self._watch_due, self._spin_i = 0.0, 0
         self._auto_scan = False
+        self._keep_old = False    # re-measuring after an update was put off: automatic scans leave those frames
         start = initial or self.settings.value('last_project')
         if start and os.path.isdir(start):
             QTimer.singleShot(0, lambda: self.open_project(start))
@@ -355,7 +375,13 @@ class MainWindow(QMainWindow):
         self.btn_rescan.setToolTip('Re-measure every frame and rebuild all previews. '
                                    'Keeps your reject/keep choices, moved files and settings.')
         self.btn_rescan.clicked.connect(self.rescan_all)
+        self.btn_pause = QPushButton('Pause')
+        self.btn_pause.setToolTip('Hold the scan to free the disk and CPU for a while. The frames being read are '
+                                  'finished first; Resume carries on from there.')
+        self.btn_pause.clicked.connect(self.pause_scan)
+        self.btn_pause.setEnabled(False)
         self.btn_stop = QPushButton('Stop')
+        self.btn_stop.setToolTip('End the scan. Frames already measured are kept; Scan does the rest later.')
         self.btn_stop.clicked.connect(self.stop_scan)
         self.btn_stop.setEnabled(False)
         self.chk_watch = QCheckBox('Watch for new frames')
@@ -379,6 +405,7 @@ class MainWindow(QMainWindow):
         r2.addStretch(1)
         r2.addWidget(self.btn_scan)
         r2.addWidget(self.btn_rescan)
+        r2.addWidget(self.btn_pause)
         r2.addWidget(self.btn_stop)
         r2.addWidget(self.chk_watch)
         r2.addWidget(self.spin_watch)
@@ -651,6 +678,7 @@ class MainWindow(QMainWindow):
         fm.addSeparator()
         act(fm, '&Scan', self.start_scan, 'F5', self.btn_scan, 'Measure new and changed frames')
         act(fm, 'Rescan &all…', self.rescan_all, 'Ctrl+F5', self.btn_rescan)
+        self.act_pause = act(fm, '&Pause scan', self.pause_scan, follow=self.btn_pause)
         act(fm, 'S&top scan', self.stop_scan, follow=self.btn_stop)
         fm.addSeparator()
         act(fm, '&Move rejects…', self.move_rejects, 'Ctrl+M', self.btn_move)
@@ -664,6 +692,7 @@ class MainWindow(QMainWindow):
         hm = self.menuBar().addMenu('&Help')
         act(hm, '&Keyboard shortcuts', self.show_shortcuts, 'F1')
         act(hm, 'NightSift on &GitHub', lambda: QDesktopServices.openUrl(QUrl(HOME_URL)))
+        act(hm, 'Show &log folder', lambda: self._show_folder(crashlog.log_dir()))
         hm.addSeparator()
         act(hm, '&About NightSift', self.show_about)
 
@@ -791,7 +820,30 @@ class MainWindow(QMainWindow):
         self.chk_osc.setChecked(self.store.osc)   # first scan of a project decides it from the headers
         self.chk_watch.setChecked(bool(self.store.config.get('watch')))
         self._watch_clicked(self.chk_watch.isChecked(), save=False)
-        self.start_scan()
+        old = self._old_frames()
+        self.start_scan(keep_old=bool(old) and not self._ask_remeasure(old))
+
+    def _old_frames(self):
+        """How many frames still have measurements made by an older NightSift version."""
+        return sum(f['metrics'].get('v') != METRICS_VERSION for f in self.frames)
+
+    def _ask_remeasure(self, n):
+        """After an update that changed the measurements: re-measure now (True) or later (False)?"""
+        last = self.store.config.get('last_scan') or {}
+        rate = self.store.config.get('sec_per_frame') or (     # projects last scanned before 1.1.2
+            last['seconds'] / last['frames'] if last.get('frames', 0) >= RATE_MIN_FRAMES else 0)
+        took = f' (about {_duration(n * rate)}, going by an earlier scan)' if rate else ''
+        box = QMessageBox(QMessageBox.Question, APP, f'This version of {APP} measures frames differently.\n\n'
+                          f'Re-measure {n} frame{"s" * (n != 1)} now{took}?', parent=self)
+        box.setInformativeText(f'It adds {METRICS_NEWS}. Your reject / keep choices are kept.\n\n'
+                               'Later: the old measurements stay in use and new frames are still measured. '
+                               'Press Scan whenever you want to re-measure.')
+        now = box.addButton('Re-measure now', QMessageBox.AcceptRole)
+        later = box.addButton('Later', QMessageBox.RejectRole)
+        box.setDefaultButton(later)
+        box.setEscapeButton(later)
+        box.exec()
+        return box.clickedButton() is now
 
     def choose_reject_dir(self):
         if self.store.moved:
@@ -860,6 +912,9 @@ class MainWindow(QMainWindow):
         """Every 150 ms while watching: spinner during a scan, otherwise the countdown to the next check."""
         if self.scan_thread and self.scan_thread.isRunning():
             self._spin_i = (self._spin_i + 1) % len(self.SPINNER)
+            if self.scan_thread.paused:
+                self.lbl_watch.setText('❚❚ paused  ')
+                return
             what = 'checking for new frames…' if self._auto_scan else 'scanning…'
             self.lbl_watch.setText(f'<b>{self.SPINNER[self._spin_i]}</b> {what}  ')
             return
@@ -916,13 +971,17 @@ class MainWindow(QMainWindow):
         self.view._full.clear()
         self.start_scan(force=True)
 
-    def start_scan(self, force=False, auto=False):
+    def start_scan(self, force=False, auto=False, keep_old=False):
         """auto=True: a background check by 'Watch for new frames'. It stays quiet (no progress bar,
-        status unchanged) unless new frames turn up."""
+        status unchanged) unless new frames turn up.
+        keep_old=True: leave frames alone that an older version measured; later automatic checks do too,
+        until a scan is started by hand."""
         if not self.store or (self.scan_thread and self.scan_thread.isRunning()):
             return
         self._auto_scan = auto
-        self.scan_thread = ScanThread(self.store, force=force)
+        if not auto:
+            self._keep_old = keep_old
+        self.scan_thread = ScanThread(self.store, force=force, keep_old=self._keep_old)
         self._scan_start = time.perf_counter()
         self.scan_thread.progress.connect(self._scan_progress)
         self.scan_thread.phase.connect(self._scan_phase)
@@ -960,10 +1019,35 @@ class MainWindow(QMainWindow):
             self.progress.setRange(0, b)
             self.progress.setValue(0)
             self.lbl_status.setText(f'Measuring {b} frame(s)… (first results in a few seconds)')
+            self.btn_pause.setEnabled(True)
+        elif phase == 'paused' and self.scan_thread and self.scan_thread.paused:
+            self.refresh_timer.stop()
+            self.refresh()
+            self.lbl_status.setText(f'Paused at {a}/{b}. Press Resume to carry on.')
+
+    def _show_paused(self, on):
+        self.btn_pause.setText('Resume' if on else 'Pause')
+        self.act_pause.setText('&Resume scan' if on else '&Pause scan')
+
+    def pause_scan(self):
+        """Pause / resume the running scan."""
+        th = self.scan_thread
+        if not th or th._cancel:
+            return
+        on = not th.paused
+        self._scan_t0 += th.set_paused(on)       # the pause does not count for frames/s and time left
+        self._show_paused(on)
+        if on:
+            self.lbl_status.setText('Pausing… finishing the frames already being read')
+        else:
+            self.lbl_status.setText('Resuming…')
+            self.refresh_timer.start()
 
     def stop_scan(self):
         if self.scan_thread:
             self.scan_thread.cancel()
+            self._keep_old = True                # or the next automatic check would pick them up again
+            self.btn_pause.setEnabled(False)
             self.lbl_status.setText('Stopping after the frames in progress…')
 
     def _scan_progress(self, done, total, path, err):
@@ -982,19 +1066,30 @@ class MainWindow(QMainWindow):
         self._update_counts()
         if self.scan_thread and self.scan_thread._cancel:
             self.lbl_status.setText(f'Stopping… finishing the frames already being read ({done}/{total} done)')
+        elif self.scan_thread and self.scan_thread.paused:
+            self.lbl_status.setText(f'Pausing… finishing the frames already being read ({done}/{total} done)')
         else:
             self.lbl_status.setText(f'Measuring {done}/{total} · {rate:.1f} frames/s · about {mins} left{errs} · '
                                     'you can review frames meanwhile (flags settle once a night is fully measured)')
 
     def _scan_done(self, n, secs):
+        # finished_scan is sent from inside run(), so the thread may still be on its way out. Wait for it
+        # (microseconds) before dropping our reference below: otherwise the thread ends up deleting its
+        # own QThread while running, and Qt aborts the whole app.
+        if self.scan_thread:
+            self.scan_thread.wait()
         if n and not self._auto_scan:   # remember the last scan that measured something (status bar)
             self.store.config['last_scan'] = dict(frames=n, seconds=round(secs, 1),
                                                   rescan=bool(self.scan_thread and self.scan_thread.force),
                                                   when=time.strftime('%Y-%m-%d %H:%M'))
+            if n >= RATE_MIN_FRAMES:
+                self.store.config['sec_per_frame'] = round(secs / n, 3)
             self.store.save('config')
         self.refresh_timer.stop()
         self.progress.hide()
         self.btn_scan.setEnabled(True)
+        self.btn_pause.setEnabled(False)
+        self._show_paused(False)
         self.btn_stop.setEnabled(False)
         for w in (self.chk_osc, self.btn_move, self.btn_restore, self.btn_reject, self.btn_rescan):
             w.setEnabled(True)
@@ -1024,7 +1119,8 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(f'Watching — {got} · last check {time.strftime("%H:%M:%S")}{errs}{hint}')
         else:
             self.lbl_status.setText((f'{what} {n} {new}frame(s) in {secs:.0f} s{errs}.' if n else
-                                     'Up to date — all frames already measured.') + hint)
+                                     'Up to date — all frames already measured.' if not self._old_frames() else
+                                     'No new frames.') + hint)
         self._auto_scan = False
         self.scan_thread = None
         self._watch_due = time.monotonic() + self.spin_watch.value()   # countdown restarts after any scan
@@ -1193,7 +1289,7 @@ class MainWindow(QMainWindow):
         nrej = sum(self.store.is_rejected(f) for f in self.frames) if self.store else 0
         mine = sum(self.store.decisions.get(f['name']) == 'reject' for f in self.frames) if self.store else 0
         nsus = sum(f['tier'] == 'suspect' and not self.store.is_rejected(f) for f in self.frames)
-        integ = ''
+        integ, old = '', self._old_frames()
         if self.store and self.frames:
             it = integration_by_filter(self.store, self.frames)
             t = it['total']
@@ -1203,11 +1299,14 @@ class MainWindow(QMainWindow):
             self.lbl_counts.setToolTip('<b>Integration time</b> (kept = ok + suspect, what stays in the project)'
                                        '<table><tr><th></th><th>&nbsp;ok</th><th>&nbsp;suspect</th>'
                                        f'<th>&nbsp;reject</th><th>&nbsp;kept</th></tr>{rows}</table>'
-                                       '<br><i>Right-click for the per-filter breakdown</i>')
+                                       '<br><i>Right-click for the per-filter breakdown</i>'
+                                       + (f'<br>{old} frames have measurements from an older {APP} version: '
+                                          'press Scan to re-measure them' if old else ''))
         scope = '' if not self.proxy.group else 'project: '
         yours = f' ({mine} by you)' if mine else ''
         self.lbl_counts.setText(f'  {scope}{n} frames · {nrej} reject{yours} · {nsus} suspect · {n - nrej - nsus} ok · '
-                                f'{integ}showing {self.proxy.rowCount()} · {self._scan_time_text()}  ')
+                                f'{integ}{f"{old} to re-measure · " if old else ""}'
+                                f'showing {self.proxy.rowCount()} · {self._scan_time_text()}  ')
 
     def _counts_menu(self, pos):
         if not (self.store and self.frames):
@@ -1570,6 +1669,8 @@ class MainWindow(QMainWindow):
         if self.scan_thread and self.scan_thread.isRunning():
             self.scan_thread.cancel()
             self.scan_thread.wait()
+        if self._open_thread:            # still opening a project: Qt aborts if it outlives the window
+            self._open_thread.wait()
         if self.store:
             self.store.save()
         super().closeEvent(e)
@@ -1590,6 +1691,7 @@ def _dark_palette(app):
 
 
 def main():
+    crashlog.install()
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
     app.setWindowIcon(QIcon(os.path.join(os.path.dirname(__file__), 'icon.png')))
@@ -1604,4 +1706,6 @@ def main():
             settings.setValue('last_project', old)
     w = MainWindow(sys.argv[1] if len(sys.argv) > 1 else None)
     w.show()
-    sys.exit(app.exec())
+    code = app.exec()
+    crashlog.write(f'closed normally (exit code {code})')   # no such line after a start = it crashed
+    sys.exit(code)

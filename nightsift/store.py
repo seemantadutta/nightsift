@@ -109,10 +109,13 @@ class Store:
     def strictness(self):
         return float(self.config.get('strictness', 1.0))
 
-    def is_current(self, path):
-        """Cached metrics exist for this exact file, measured in the current mono/OSC mode."""
+    def is_current(self, path, any_version=False):
+        """Cached metrics exist for this exact file, measured in the current mono/OSC mode.
+        any_version: also accept measurements made by an older NightSift (see METRICS_VERSION)."""
         m = self.metrics.get(os.path.basename(path))
-        if not m or bool(m.get('osc', False)) != self.osc or m.get('v') != METRICS_VERSION:
+        if not m or bool(m.get('osc', False)) != self.osc:
+            return False
+        if m.get('v') != METRICS_VERSION and not any_version:
             return False
         st = os.stat(path)
         return m.get('size') == st.st_size and abs(m.get('mtime', 0) - st.st_mtime) < 1

@@ -26,7 +26,7 @@ pip install -e .
 
 Dependencies: numpy, sep, opencv-python, PySide6.
 
-**Upgrading from 1.1.0:** the measurements changed in 1.1.1 (the new trail check), so the next scan of a project measures every frame again, including frames already in the reject folder. Your own reject and keep choices are kept. Frames you looked at but left alone are not recorded as kept, so after the rescan check the Rejected tab (sort by Trail) for any newly rejected frames you want to keep.
+**Upgrading from 1.1.0:** the measurements changed in 1.1.1 (the new trail check), so every frame needs measuring again, including frames already in the reject folder. When you open a project, the app asks whether to do that now or later. Your own reject and keep choices are kept. Frames you looked at but left alone are not recorded as kept, so after the rescan check the Rejected tab (sort by Trail) for any newly rejected frames you want to keep.
 
 ## Run
 
@@ -39,6 +39,8 @@ python -m nightsift.app [project folder]
 On Windows, use `pythonw.exe -m nightsift.app` for a shortcut without a console window.
 
 Tick **Watch for new frames** to have NightSift check the project regularly (every 30 s by default; adjustable next to the checkbox) and measure new subs as they arrive (from NINA, or synced from a remote observatory with Syncthing or similar). The setting is remembered per project.
+
+**Pause** holds a running scan when you need the disk or CPU for something else, and **Resume** carries on from there. **Stop** ends the scan; frames already measured are kept and the next **Scan** does the rest. When a new NightSift version measures frames differently, opening a project asks before re-measuring it: choose **Later** and the old measurements stay in use, new frames are still measured, and the status bar shows how many frames are waiting until you press **Scan**.
 
 The status bar shows the total integration time kept (ok + suspect frames); hover over it for a per-filter table of ok / suspect / reject / kept time, or right-click it for a window with each filter's kept frames, kept time and share of the total (with a Copy button). The command line prints the same table after `scan` and after a blink session.
 
@@ -101,6 +103,10 @@ Each project gets a `.nightsift/` cache folder with these contents:
 
 Rejected frames go outside the project, to `<project>_rejected/<night folder>/`, so that WBPP does not pick them up. You can change the location in the app or with `-r`.
 
+## If the app crashes
+
+The desktop app keeps a log of errors and crashes in `%LOCALAPPDATA%\NightSift\nightsift.log` (**Help → Show log folder**). It stays on your PC. Attach it when you report a problem, but look through it first: it can contain folder and file names.
+
 ## Desktop app shortcuts
 
 | Key | Action |
@@ -119,7 +125,7 @@ Rejected frames go outside the project, to `<project>_rejected/<night folder>/`,
 | F1 | List of shortcuts |
 | Ctrl+Q | Exit |
 
-The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page and About.
+The **File** menu has the common project actions: open (and recent projects), show the project or reject folder in Explorer, change the reject folder, scan, move and restore, the Cull summary and the per-filter integration time. **Help** has the shortcut list, a link to this page, the log folder and About.
 
 ## License
 
