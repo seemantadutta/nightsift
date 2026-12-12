@@ -115,6 +115,7 @@ left is to look over the suspects.
   <li><b>Compares like with like.</b> Frames are only judged against others from the same night, filter and exposure, so a hazy night doesn't make a good one look bad.</li>
   <li><b>Flags in two levels.</b> <i>Reject</i> for the obvious ones (very low weight, bloated or doughnut stars, trailing) and <i>suspect</i> for the borderline ones. A strictness slider moves the line.</li>
   <li><b>Catches guiding failures.</b> Trailed, doubled or hook-shaped stars are spotted from the frame itself, not by comparing it with its neighbours, so a night where most frames trailed is still caught.</li>
+  <li><b>Takes your own rules.</b> Write expressions such as <code>FWHM &gt; 5.5 || EccentricitySigma &gt; 3</code>, much like in PixInsight's SubframeSelector, and see how many frames they flag as you type. They work on top of the built-in checks or instead of them.</li>
   <li><b>Ranks the suspects.</b> A <i>Severity</i> column puts every flagged frame on one scale, from just over the suspect line to as bad as a reject, so the worst ones sort to the top.</li>
   <li><b>Tabs that add up.</b> All, Flagged, Suspect, OK, Kept, Rejected and My choices, each with its frame count. OK holds just the frames that passed every check.</li>
   <li><b>Fast blink viewer.</b> Step through the flagged frames with the arrow keys, zoom to 1:1, and press X (or right-click the image) to reject or keep. Every choice can be undone.</li>
@@ -139,14 +140,18 @@ another tool already works for you, there's no need to switch.
 <h2>Getting it</h2>
 <p>
 The current version is
-<a href="https://github.com/seemantadutta/nightsift/releases/tag/v1.1.1">NightSift 1.1.1</a>.
+<a href="https://github.com/seemantadutta/nightsift/releases/tag/v1.1.2">NightSift 1.1.2</a>.
 Download the source zip from that page, or clone it with git.
+</p>
+<p>
+New in 1.1.2: your own rules with <b>Expressions…</b>, a Pause button for scans, a crash log, and a
+fix for a crash at the end of a scan (mostly while watching for new frames).
 </p>
 <p>
 New in 1.1.1: the guiding-failure check, the Severity column, the OK tab and counts on every tab,
 the Cull summary, a zoomable timeline, and File and Help menus. Upgrading from 1.1.0? The
-measurements changed, so the next scan of a project measures every frame again. Your own reject
-and keep choices are kept.
+measurements changed, so every frame needs measuring again. NightSift asks whether to do that now
+or later when you open a project. Your own reject and keep choices are kept.
 </p>
 <p>NightSift is a Python program. With Python 3.10 or newer installed:</p>
 <pre>git clone https://github.com/seemantadutta/nightsift

@@ -1,7 +1,7 @@
 # NightSift
 
 Project page: https://seemantadutta.github.io/nightsift/  
-Latest release: [NightSift 1.1.1](https://github.com/seemantadutta/nightsift/releases/tag/v1.1.1)
+Latest release: [NightSift 1.1.2](https://github.com/seemantadutta/nightsift/releases/tag/v1.1.2)
 
 Fast culling of astrophotography subframes (FITS lights).
 
